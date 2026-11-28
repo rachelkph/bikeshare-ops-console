@@ -93,3 +93,9 @@ export class Map {
 }
 
 export class NavigationControl {}
+
+/** Records calls so tests can check the worker URL is set explicitly. */
+export const workerUrlCalls: string[] = [];
+export function setWorkerUrl(url: string): void {
+  workerUrlCalls.push(url);
+}

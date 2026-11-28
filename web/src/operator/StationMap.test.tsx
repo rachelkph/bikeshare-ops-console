@@ -75,3 +75,11 @@ test("clicking a dot selects that station; unmount removes the map", () => {
   unmount();
   expect(map.removed).toBe(true);
 });
+
+test("points MapLibre at its bundled worker file before any map is created", async () => {
+  // Vite moves maplibre-gl into its dep cache (dev) or the app chunk (build),
+  // so MapLibre's default "worker next to me" URL 404s and the map stays blank.
+  const { workerUrlCalls } = await import("../test/maplibre-mock");
+  expect(workerUrlCalls.length).toBeGreaterThan(0);
+  expect(workerUrlCalls[0]).toMatch(/maplibre-gl-worker(-[\w-]+)?\.mjs/);
+});
