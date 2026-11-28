@@ -1,0 +1,60 @@
+{
+  "last_updated": 1795466857,
+  "ttl": 60,
+  "version": "1.1",
+  "data": {
+    "stations": [
+      {
+        "station_id": "s1",
+        "legacy_id": "1001",
+        "num_bikes_available": 5,
+        "num_ebikes_available": 2,
+        "num_docks_available": 10,
+        "num_bikes_disabled": 1,
+        "num_docks_disabled": 0,
+        "is_installed": 1,
+        "is_renting": 1,
+        "is_returning": 1,
+        "last_reported": 1795466700
+      },
+      {
+        "station_id": "s2",
+        "legacy_id": "1002",
+        "num_bikes_available": 3,
+        "num_ebikes_available": 0,
+        "num_docks_available": 8,
+        "num_bikes_disabled": 0,
+        "num_docks_disabled": 1,
+        "is_installed": 1,
+        "is_renting": 1,
+        "is_returning": 1,
+        "last_reported": 86350
+      },
+      {
+        "station_id": "s3",
+        "legacy_id": "1003",
+        "num_bikes_available": 0,
+        "num_ebikes_available": 0,
+        "num_docks_available": 12,
+        "num_bikes_disabled": 2,
+        "num_docks_disabled": 0,
+        "is_installed": 0,
+        "is_renting": 0,
+        "is_returning": 0,
+        "last_reported": 1795466800
+      },
+      {
+        "station_id": "s4",
+        "legacy_id": "1004",
+        "num_bikes_available": 4,
+        "num_ebikes_available": 1,
+        "num_bikes_disabled": 0,
+        "num_docks_disabled": 0,
+        "is_installed": 1,
+        "is_renting": 1,
+        "is_returning": 1,
+        "last_reported": 1795466800
+      }
+    ]
+  }
+}

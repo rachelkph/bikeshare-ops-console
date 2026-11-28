@@ -1,9 +1,27 @@
+import json
 import os
+from pathlib import Path
 
 import pytest
 
 from opsconsole import db as db_module
 from opsconsole.migrate import apply_migrations
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def status_payload():
+    """A fresh deep copy of the station_status_small.json fixture, per test."""
+    with open(FIXTURES_DIR / "station_status_small.json") as f:
+        return json.load(f)
+
+
+@pytest.fixture
+def info_payload():
+    """A fresh deep copy of the station_information_small.json fixture, per test."""
+    with open(FIXTURES_DIR / "station_information_small.json") as f:
+        return json.load(f)
 
 
 @pytest.fixture
