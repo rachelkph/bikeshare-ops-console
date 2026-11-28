@@ -1,3 +1,5 @@
+import json
+import os
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -10,7 +12,7 @@ import pytest
 from opsconsole import poller
 from opsconsole.config import Settings
 from opsconsole.db import ensure_stations
-from opsconsole.poller import PollerState, run_forever, run_once
+from opsconsole.poller import POLL_CHANNEL, PollerState, run_forever, run_once
 
 pytestmark = pytest.mark.db
 
@@ -163,3 +165,46 @@ def test_successful_poll_does_not_ping_heartbeat(db, status_payload, info_payloa
     rec = run_once(db, client, settings, PollerState(), now=lambda: T0)
     assert rec.ok
     assert settings.heartbeat_url not in requested
+
+
+@pytest.fixture
+def listener():
+    """An autocommit connection LISTENing on poll_done, closed after the test."""
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    conn = psycopg.connect(url, autocommit=True)
+    conn.execute(f"LISTEN {POLL_CHANNEL}")
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def test_poll_sends_notify_on_commit(db, status_payload, info_payload, listener):
+    rec = run_once(db, feeds(status_payload, info_payload), SETTINGS, PollerState(), now=lambda: T0)
+    assert rec.ok
+
+    notifies = list(listener.notifies(timeout=2, stop_after=1))
+    assert len(notifies) == 1
+    payload = json.loads(notifies[0].payload)
+    assert payload["polled_at"] == T0.isoformat()
+
+
+def test_failed_poll_sends_no_notify(db, listener):
+    rec = run_once(db, feeds({"nope": 1}, {}), SETTINGS, PollerState(), now=lambda: T0)
+    assert not rec.ok
+
+    assert list(listener.notifies(timeout=0.5, stop_after=1)) == []
+
+
+def test_rule_error_does_not_fail_poll(db, status_payload, info_payload, monkeypatch):
+    def boom(conn, **kwargs):
+        conn.execute("select 1/0")
+
+    monkeypatch.setattr(poller.alerts, "evaluate_alerts", boom)
+
+    rec = run_once(db, feeds(status_payload, info_payload), SETTINGS, PollerState(), now=lambda: T0)
+
+    assert rec.ok
+    assert db.execute("select count(*) from station_latest").fetchone()[0] == 3

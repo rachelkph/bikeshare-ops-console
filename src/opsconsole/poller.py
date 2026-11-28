@@ -9,6 +9,7 @@ on a fixed interval, reconnecting whenever the connection breaks.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -19,11 +20,13 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import psycopg
 
-from opsconsole import db, feed
+from opsconsole import alerts, db, feed
 from opsconsole.config import Settings
 from opsconsole.db import PollRecord
 
 logger = logging.getLogger(__name__)
+
+POLL_CHANNEL = "poll_done"
 
 
 def utcnow() -> datetime:
@@ -57,6 +60,8 @@ def run_once(
     start = time.monotonic()
     duplicates = 0
     skipped = 0
+    alerts_opened: int | None = None
+    alerts_closed: int | None = None
 
     try:
         status_payload = feed.fetch_json(
@@ -93,6 +98,26 @@ def run_once(
 
         rows_inserted = db.write_poll(conn, polled_at, statuses, ids)
 
+        try:
+            # A savepoint: a rules bug or a transient DB error evaluating
+            # alerts must not abort the whole poll's transaction, or the
+            # notify/record_poll/commit below would all fail.
+            with conn.transaction():
+                changes = alerts.evaluate_alerts(
+                    conn,
+                    polled_at=polled_at,
+                    feed_last_updated=feed_status.last_updated,
+                    settings=settings,
+                )
+            alerts_opened, alerts_closed = changes.opened, changes.closed
+        except Exception as exc:  # noqa: BLE001 - any rule failure is non-fatal
+            logger.warning("alert evaluation failed: %s: %s", type(exc).__name__, exc)
+
+        conn.execute(
+            "SELECT pg_notify(%s, %s)",
+            (POLL_CHANNEL, json.dumps({"polled_at": polled_at.isoformat()})),
+        )
+
         rec = PollRecord(
             polled_at=polled_at,
             ok=True,
@@ -128,7 +153,7 @@ def run_once(
 
     logger.info(
         "poll %s: stations_seen=%s rows_inserted=%s duplicates=%d skipped=%d "
-        "feed_last_updated=%s duration_ms=%s",
+        "feed_last_updated=%s duration_ms=%s alerts_opened=%s alerts_closed=%s",
         "ok" if rec.ok else "failed",
         rec.stations_seen,
         rec.rows_inserted,
@@ -136,6 +161,8 @@ def run_once(
         skipped,
         rec.feed_last_updated,
         rec.duration_ms,
+        alerts_opened,
+        alerts_closed,
     )
     return rec
 
