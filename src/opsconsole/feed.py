@@ -97,17 +97,30 @@ def _to_bool(value: object) -> bool | None:
 
 
 def _to_optional_int(value: object) -> int | None:
-    return None if value is None else int(value)  # type: ignore[arg-type]
+    if value is None:
+        return None
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _to_optional_float(value: object) -> float | None:
-    return None if value is None else float(value)  # type: ignore[arg-type]
+    if value is None:
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _parse_last_reported(value: object) -> datetime | None:
     if value is None:
         return None
-    reported = _epoch_to_datetime(value)
+    try:
+        reported = _epoch_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
     if reported < LAST_REPORTED_CUTOFF:
         return None
     return reported
@@ -125,6 +138,10 @@ def parse_status(payload: Mapping) -> FeedStatus:
     duplicates = 0
 
     for raw in raw_stations:
+        if not isinstance(raw, Mapping):
+            skipped += 1
+            continue
+
         station_id = raw.get("station_id")
         bikes_raw = raw.get("num_bikes_available")
         docks_raw = raw.get("num_docks_available")
@@ -132,12 +149,19 @@ def parse_status(payload: Mapping) -> FeedStatus:
             skipped += 1
             continue
 
+        try:
+            bikes = int(bikes_raw)
+            docks = int(docks_raw)
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+
         station = StationStatus(
             station_id=station_id,
             legacy_id=raw.get("legacy_id"),
-            bikes=int(bikes_raw),
+            bikes=bikes,
             ebikes=_to_optional_int(raw.get("num_ebikes_available")),
-            docks=int(docks_raw),
+            docks=docks,
             bikes_disabled=_to_optional_int(raw.get("num_bikes_disabled")),
             docks_disabled=_to_optional_int(raw.get("num_docks_disabled")),
             is_installed=_to_bool(raw.get("is_installed")),
@@ -167,6 +191,10 @@ def parse_info(payload: Mapping) -> FeedInfo:
     skipped = 0
 
     for raw in raw_stations:
+        if not isinstance(raw, Mapping):
+            skipped += 1
+            continue
+
         station_id = raw.get("station_id")
         if station_id is None:
             skipped += 1
