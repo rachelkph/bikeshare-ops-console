@@ -76,7 +76,12 @@ def run_once(
                     client, settings.info_url, max_retries=settings.max_retries, sleep=sleep
                 )
                 feed_info = feed.parse_info(info_payload)
-                db.upsert_station_info(conn, feed_info.stations)
+                # A savepoint: a DB error writing station info (e.g. a bad
+                # value in the feed) must not abort the whole poll's
+                # transaction, or write_poll/record_poll/commit below would
+                # all fail with a misleading InFailedSqlTransaction error.
+                with conn.transaction():
+                    db.upsert_station_info(conn, feed_info.stations)
                 state.last_info_refresh = polled_at
             except Exception as exc:  # noqa: BLE001 - any info-refresh failure is non-fatal
                 logger.warning("station info refresh failed: %s: %s", type(exc).__name__, exc)
@@ -181,14 +186,16 @@ def run_forever(
             except Exception:
                 logger.exception("error closing connection after a failed cycle")
             conn = None
-            continue
+        else:
+            if conn.closed or conn.broken:
+                try:
+                    conn.close()
+                except Exception:
+                    logger.exception("error closing a broken connection")
+                conn = None
 
-        if conn.closed or conn.broken:
-            try:
-                conn.close()
-            except Exception:
-                logger.exception("error closing a broken connection")
-            conn = None
-
+        # Always wait out the rest of the interval, including after an
+        # exception: reconnecting happens lazily on the next tick, but we
+        # never hammer the database or feed with a tight retry loop.
         elapsed = time.monotonic() - start
         stop.wait(max(0.0, interval - elapsed))

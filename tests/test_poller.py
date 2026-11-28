@@ -7,6 +7,7 @@ import httpx
 import psycopg
 import pytest
 
+from opsconsole import poller
 from opsconsole.config import Settings
 from opsconsole.db import ensure_stations
 from opsconsole.poller import PollerState, run_forever, run_once
@@ -104,6 +105,40 @@ def test_run_forever_survives_cycle_errors():
 
     run_forever(
         replace(SETTINGS, poll_interval_seconds=60), stop=stop, cycle=cycle,
-        connect=lambda url: MagicMock(),
+        connect=lambda url: MagicMock(), _interval_override=0.01,
     )
     assert len(calls) == 2
+
+
+def test_run_forever_waits_after_cycle_errors():
+    """A cycle that always raises must not spin in a tight retry loop."""
+    stop, calls = threading.Event(), []
+
+    def cycle(*a, **k):
+        calls.append(1)
+        raise psycopg.OperationalError("db down")
+
+    timer = threading.Timer(0.5, stop.set)
+    timer.start()
+    try:
+        run_forever(
+            SETTINGS, stop=stop, cycle=cycle, connect=lambda url: MagicMock(),
+            _interval_override=0.2,
+        )
+    finally:
+        timer.cancel()
+    assert len(calls) <= 4
+
+
+def test_info_refresh_db_error_does_not_abort_poll(
+    db, status_payload, info_payload, monkeypatch
+):
+    def boom(conn, infos):
+        raise psycopg.errors.NumericValueOutOfRange("bad value")
+
+    monkeypatch.setattr(poller.db, "upsert_station_info", boom)
+
+    rec = run_once(db, feeds(status_payload, info_payload), SETTINGS, PollerState(), now=lambda: T0)
+
+    assert rec.ok
+    assert db.execute("select count(*) from station_latest").fetchone()[0] == 3
