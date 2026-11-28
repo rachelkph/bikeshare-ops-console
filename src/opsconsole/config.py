@@ -95,4 +95,21 @@ class Settings:
                 f"(the feed's ttl); got {poll_interval}"
             )
 
+        # Lower bounds. retention_days >= 3 keeps the retention window
+        # wider than maintenance's 48-hour re-roll window plus a day.
+        minimums: dict[str, int] = {
+            "retention_days": 3,
+            "max_retries": 0,
+            "stale_after_minutes": 1,
+            "info_refresh_hours": 1,
+        }
+        for name, minimum in minimums.items():
+            value = kwargs[name]
+            if value < minimum:  # type: ignore[operator]
+                raise ConfigError(f"{name.upper()} must be at least {minimum}; got {value}")
+
+        timeout = kwargs["http_timeout_seconds"]
+        if not timeout > 0:  # type: ignore[operator]  # also rejects NaN
+            raise ConfigError(f"HTTP_TIMEOUT_SECONDS must be greater than 0; got {timeout}")
+
         return cls(**kwargs)  # type: ignore[arg-type]
