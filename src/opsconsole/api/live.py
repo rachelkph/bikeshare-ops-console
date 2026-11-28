@@ -191,25 +191,17 @@ def record_render_ack(
     pool: ConnectionPool,
     polled_at: datetime,
     received_at: datetime,
-    notified_at: datetime | None,
-) -> bool:
-    """Insert a ``render_acks`` row; False (nothing written) for an unknown poll."""
+    notified_at: datetime,
+) -> None:
+    """Insert a ``render_acks`` row for a poll whose NOTIFY this API received."""
+    ms = max(0, round((received_at - notified_at).total_seconds() * 1000))
     with pool.connection() as conn:
-        if notified_at is None:
-            row = conn.execute(
-                "SELECT notified_at FROM delivery_metrics WHERE polled_at = %s", (polled_at,)
-            ).fetchone()
-            if row is None:
-                return False
-            notified_at = row[0]
-        ms = max(0, round((received_at - notified_at).total_seconds() * 1000))
         conn.execute(
             "INSERT INTO render_acks (polled_at, received_at, poll_to_render_ms) "
             "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
             (polled_at, received_at, ms),
         )
         conn.commit()
-    return True
 
 
 # --- async glue ----------------------------------------------------------------
@@ -243,8 +235,16 @@ async def handle_notification(
     )
 
 
-async def handle_client_message(hub: Hub, pool: ConnectionPool, text: str | None) -> None:
-    """Handle one message from a browser. Anything malformed or unknown is ignored."""
+async def handle_client_message(
+    hub: Hub, pool: ConnectionPool, text: str | None, acked: set[datetime] | None = None
+) -> None:
+    """Handle one message from a browser. Anything malformed or unknown is ignored.
+
+    A ``rendered`` ack is recorded only for a poll in ``hub.notified`` (one
+    this API broadcast recently; no DB lookup, so a client can't make us
+    record acks for arbitrary polls) and, when ``acked`` (the connection's
+    own set of already-acked polls) is given, at most once per connection.
+    """
     received_at = _utcnow()
     try:
         msg = json.loads(text) if text is not None else None
@@ -262,6 +262,15 @@ async def handle_client_message(hub: Hub, pool: ConnectionPool, text: str | None
     if polled_at.tzinfo is None:
         return
     notified_at = hub.notified.get(polled_at)
+    if notified_at is None:
+        return
+    if acked is not None:
+        if polled_at in acked:
+            return
+        acked.add(polled_at)
+        # Forget acks for polls that have aged out of hub.notified.
+        if len(acked) > _RECENT_POLLS:
+            acked.intersection_update(hub.notified)
     await asyncio.to_thread(record_render_ack, pool, polled_at, received_at, notified_at)
 
 

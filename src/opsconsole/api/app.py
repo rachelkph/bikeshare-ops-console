@@ -163,13 +163,14 @@ def create_app(
     async def ws(websocket: WebSocket) -> None:
         await websocket.accept()
         await hub.add(websocket)
+        acked: set[datetime] = set()
         try:
             while True:
                 message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
                     break
                 try:
-                    await handle_client_message(hub, pool, message.get("text"))
+                    await handle_client_message(hub, pool, message.get("text"), acked)
                 except Exception:  # a bad message never closes the socket
                     logger.exception("failed to handle websocket message")
         finally:

@@ -335,6 +335,42 @@ def test_build_poll_message_with_no_ok_poll(db, settings, pool):
 # --- WebSocket hardening ----------------------------------------------------------
 
 
+def _render_ack_count(pool, polled_at):
+    with pool.connection() as conn:
+        return conn.execute(
+            "SELECT count(*) FROM render_acks WHERE polled_at = %s", (polled_at,)
+        ).fetchone()[0]
+
+
+@pytest.mark.db
+def test_rendered_ack_once_per_connection_and_only_for_notified_polls(
+    db, settings, pool, live_client, status_payload, info_payload
+):
+    # A poll the API never received a NOTIFY for (only in delivery_metrics):
+    # its ack is ignored, even though the DB knows its notified_at.
+    old = T0 - timedelta(hours=1)
+    db.execute("INSERT INTO delivery_metrics VALUES (%s, %s, %s, 1, NULL, NULL)", (old, old, old))
+    db.commit()
+
+    with live_client.websocket_connect("/api/ws") as ws:
+        _poll(db, settings, status_payload, info_payload)
+        msg = recv_type(ws, "poll")
+        ws.send_json({"type": "rendered", "polled_at": old.isoformat()})
+        for _ in range(3):
+            ws.send_json({"type": "rendered", "polled_at": msg["polled_at"]})
+        _wait_for_row(pool, "SELECT 1 FROM render_acks WHERE polled_at = %s", (T0,))
+        time.sleep(0.2)  # let any (wrong) extra acks land
+        assert _render_ack_count(pool, T0) == 1
+
+    with live_client.websocket_connect("/api/ws") as ws2:  # another browser
+        ws2.send_json({"type": "rendered", "polled_at": msg["polled_at"]})
+        deadline = time.monotonic() + WAIT
+        while _render_ack_count(pool, T0) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert _render_ack_count(pool, T0) == 2
+    assert _render_ack_count(pool, old) == 0
+
+
 def _app(settings, pool, **env):
     from dataclasses import replace
 
