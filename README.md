@@ -80,13 +80,19 @@ uv sync
 # Create the database and apply migrations
 createdb opsconsole
 cp .env.example .env   # fill in DATABASE_URL=postgresql:///opsconsole
-uv run python -m opsconsole migrate
+uv run --env-file .env python -m opsconsole migrate
+```
 
+The app reads configuration from the process environment, not from `.env`
+directly, so pass `--env-file .env` on every `uv run` invocation below (or
+`export` the variables in each shell yourself).
+
+```bash
 # Start the poller (runs forever; Ctrl-C to stop)
-uv run python -m opsconsole poll
+uv run --env-file .env python -m opsconsole poll
 
 # In another terminal: start the API
-uv run python -m opsconsole api
+uv run --env-file .env python -m opsconsole api
 
 # In another terminal: start the web app
 cd web
@@ -102,18 +108,19 @@ Useful one-off commands (see `uv run python -m opsconsole --help` for the
 full list):
 
 ```bash
-uv run python -m opsconsole poll --once   # fetch and store a single poll, then exit
-uv run python -m opsconsole maintain      # roll up old snapshots, purge past RETENTION_DAYS
-uv run python -m opsconsole check-staleness  # exit 1 if the feed is stale (for cron/monitoring)
-uv run python -m opsconsole report        # print the measurements shown below
+uv run --env-file .env python -m opsconsole poll --once   # fetch and store a single poll, then exit
+uv run --env-file .env python -m opsconsole maintain      # roll up old snapshots, purge past RETENTION_DAYS
+uv run --env-file .env python -m opsconsole check-staleness  # exit 1 if the feed is stale (for cron/monitoring)
+uv run --env-file .env python -m opsconsole report        # print the measurements shown below
 ```
 
 Run the tests:
 
 ```bash
-uv run pytest             # Python; some tests need TEST_DATABASE_URL (createdb opsconsole_test)
-uv run ruff check .       # lint
-cd web && npx vitest run  # web
+createdb opsconsole_test   # once, for the tests marked `db`
+uv run --env-file .env pytest   # Python (uses TEST_DATABASE_URL from .env)
+uv run ruff check .              # lint
+cd web && npx vitest run         # web
 ```
 
 ## Data sources and attribution
