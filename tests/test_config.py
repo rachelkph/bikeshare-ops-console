@@ -67,3 +67,56 @@ def test_non_numeric_float_rejected():
 def test_float_override():
     s = Settings.from_env({**BASE, "HTTP_TIMEOUT_SECONDS": "2.5"})
     assert s.http_timeout_seconds == 2.5 and isinstance(s.http_timeout_seconds, float)
+
+
+def test_rule_and_api_defaults():
+    s = Settings.from_env(BASE)
+    assert s.empty_after_minutes == 10
+    assert s.full_after_minutes == 10
+    assert s.drain_drop_bikes == 5
+    assert s.drain_window_minutes == 30
+    assert s.station_stale_minutes == 60
+    assert s.close_after_clear_minutes == 10
+    assert s.api_host == "127.0.0.1"
+    assert s.api_port == 8000
+    assert s.cors_origins == "http://localhost:5173"
+
+
+def test_drain_window_below_poll_interval_rejected():
+    with pytest.raises(ConfigError, match="DRAIN_WINDOW_MINUTES"):
+        Settings.from_env({**BASE, "DRAIN_WINDOW_MINUTES": "4", "POLL_INTERVAL_SECONDS": "300"})
+
+
+def test_drain_window_at_poll_interval_boundary_ok():
+    s = Settings.from_env({**BASE, "DRAIN_WINDOW_MINUTES": "1", "POLL_INTERVAL_SECONDS": "60"})
+    assert s.drain_window_minutes == 1
+
+
+def test_drain_drop_bikes_must_be_positive():
+    with pytest.raises(ConfigError, match="DRAIN_DROP_BIKES"):
+        Settings.from_env({**BASE, "DRAIN_DROP_BIKES": "0"})
+
+
+@pytest.mark.parametrize(
+    ("name", "bad", "ok"),
+    [
+        ("EMPTY_AFTER_MINUTES", "0", "1"),
+        ("FULL_AFTER_MINUTES", "0", "1"),
+        ("STATION_STALE_MINUTES", "0", "1"),
+        ("CLOSE_AFTER_CLEAR_MINUTES", "0", "1"),
+    ],
+)
+def test_minute_fields_lower_bound(name, bad, ok):
+    with pytest.raises(ConfigError, match=name):
+        Settings.from_env({**BASE, name: bad})
+    assert getattr(Settings.from_env({**BASE, name: ok}), name.lower()) == int(ok)
+
+
+def test_cors_origins_is_raw_string():
+    s = Settings.from_env({**BASE, "CORS_ORIGINS": "http://a.example,http://b.example"})
+    assert s.cors_origins == "http://a.example,http://b.example"
+
+
+def test_api_host_and_port_overrides():
+    s = Settings.from_env({**BASE, "API_HOST": "0.0.0.0", "API_PORT": "9000"})
+    assert s.api_host == "0.0.0.0" and s.api_port == 9000

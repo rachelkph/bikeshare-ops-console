@@ -33,6 +33,15 @@ class Settings:
     info_refresh_hours: int = 24
     stale_after_minutes: int = 15
     heartbeat_url: str | None = None
+    empty_after_minutes: int = 10
+    full_after_minutes: int = 10
+    drain_drop_bikes: int = 5
+    drain_window_minutes: int = 30
+    station_stale_minutes: int = 60
+    close_after_clear_minutes: int = 10
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
+    cors_origins: str = "http://localhost:5173"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
@@ -52,6 +61,13 @@ class Settings:
             "max_retries",
             "info_refresh_hours",
             "stale_after_minutes",
+            "empty_after_minutes",
+            "full_after_minutes",
+            "drain_drop_bikes",
+            "drain_window_minutes",
+            "station_stale_minutes",
+            "close_after_clear_minutes",
+            "api_port",
         }
         float_fields = {"http_timeout_seconds"}
 
@@ -70,6 +86,15 @@ class Settings:
             "info_refresh_hours",
             "stale_after_minutes",
             "heartbeat_url",
+            "empty_after_minutes",
+            "full_after_minutes",
+            "drain_drop_bikes",
+            "drain_window_minutes",
+            "station_stale_minutes",
+            "close_after_clear_minutes",
+            "api_host",
+            "api_port",
+            "cors_origins",
         ):
             raw = get(name)
             if raw is None:
@@ -102,6 +127,12 @@ class Settings:
             "max_retries": 0,
             "stale_after_minutes": 1,
             "info_refresh_hours": 1,
+            "empty_after_minutes": 1,
+            "full_after_minutes": 1,
+            "drain_drop_bikes": 1,
+            "drain_window_minutes": 1,
+            "station_stale_minutes": 1,
+            "close_after_clear_minutes": 1,
         }
         for name, minimum in minimums.items():
             value = kwargs[name]
@@ -111,5 +142,13 @@ class Settings:
         timeout = kwargs["http_timeout_seconds"]
         if not timeout > 0:  # type: ignore[operator]  # also rejects NaN
             raise ConfigError(f"HTTP_TIMEOUT_SECONDS must be greater than 0; got {timeout}")
+
+        drain_window_seconds = kwargs["drain_window_minutes"] * 60  # type: ignore[operator]
+        if drain_window_seconds < poll_interval:
+            raise ConfigError(
+                "DRAIN_WINDOW_MINUTES must cover at least one poll interval "
+                f"(POLL_INTERVAL_SECONDS={poll_interval}); "
+                f"got DRAIN_WINDOW_MINUTES={kwargs['drain_window_minutes']}"
+            )
 
         return cls(**kwargs)  # type: ignore[arg-type]
