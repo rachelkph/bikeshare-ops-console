@@ -108,7 +108,7 @@ def test_cli_migrate_prints_applied_filenames(monkeypatch, capsys):
         conn.commit()
         assert main(["migrate"]) == 0
         out = capsys.readouterr().out.strip().splitlines()
-        assert out == ["001_initial.sql", "002_exceptions.sql"]
+        assert out == ["001_initial.sql", "002_exceptions.sql", "003_delivery_metrics.sql"]
         # idempotent: schema already applied via the CLI call above
         assert apply_migrations(conn) == []
     finally:

@@ -19,6 +19,10 @@ def test_migrate_creates_tables(db):
         "station_snapshots",
         "station_hourly",
         "schema_migrations",
+        "exceptions",
+        "station_conditions",
+        "delivery_metrics",
+        "render_acks",
     } <= tables(db)
 
 
