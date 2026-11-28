@@ -199,3 +199,65 @@ def test_reason_text():
     assert reason_text("feed_stale", minutes=18, drop=None, window=30) == (
         "feed not updated for 18 min"
     )
+
+
+def test_uninstalled_station_closes_its_alerts_immediately(db):
+    for k in (0, 10):
+        poll(db, T + m(k), [st("a", bikes=0, last=T + m(k))])
+    assert [(r[1], r[3]) for r in all_exceptions(db)] == [("empty", None)]
+
+    changes = poll(db, T + m(15), [st("a", bikes=0, installed=False, last=T + m(15))])
+    assert changes.closed == 1
+    assert [(r[1], r[3]) for r in all_exceptions(db)] == [("empty", T + m(15))]
+    assert open_alerts(db, now=T + m(15)) == []
+
+
+
+
+
+
+def test_draining_closes_via_clear_since(db):
+    poll(db, T - m(30), [st("a", bikes=8, last=T - m(30))])
+    poll(db, T, [st("a", bikes=3, last=T)])
+    poll(db, T + m(5), [st("a", bikes=8, last=T + m(5))])
+    assert all_exceptions(db) == [("a", "draining", T, None, T + m(5))]
+    poll(db, T + m(10), [st("a", bikes=8, last=T + m(10))])
+    assert all_exceptions(db) == [("a", "draining", T, None, T + m(5))]
+    changes = poll(db, T + m(15), [st("a", bikes=8, last=T + m(15))])
+    assert changes.closed == 1
+    assert all_exceptions(db) == [("a", "draining", T, T + m(15), T + m(5))]
+
+
+def test_stale_closes_via_clear_since(db):
+    poll(db, T, [st("a", last=T - m(70))])
+    assert all_exceptions(db) == [("a", "stale", T, None, None)]
+    poll(db, T + m(5), [st("a", last=T + m(5))])
+    assert all_exceptions(db) == [("a", "stale", T, None, T + m(5))]
+    changes = poll(db, T + m(15), [st("a", last=T + m(15))])
+    assert changes.closed == 1
+    assert all_exceptions(db) == [("a", "stale", T, T + m(15), T + m(5))]
+
+
+def test_feed_stale_closes_then_reopens_as_new_row(db):
+    poll(db, T, [st("a", last=T)], feed=T - m(20))
+    poll(db, T + m(5), [st("a", last=T + m(5))], feed=T + m(5))
+    poll(db, T + m(15), [st("a", last=T + m(15))], feed=T + m(15))
+    assert all_exceptions(db) == [(None, "feed_stale", T, T + m(15), T + m(5))]
+    poll(db, T + m(40), [st("a", last=T + m(40))], feed=T + m(15))
+    assert all_exceptions(db) == [
+        (None, "feed_stale", T, T + m(15), T + m(5)),
+        (None, "feed_stale", T + m(40), None, None),
+    ]
+
+
+def test_bikes_then_uses_value_holding_at_window_start(db):
+    # 4 at T-40, 8 at T-35 (holds through T-30, the window start), 10 at T-10.
+    # bikes_then is 8 (not 4, not 10): 8 -> 3 is a drop of 5, so draining.
+    poll(db, T - m(40), [st("a", bikes=4, last=T - m(40))])
+    poll(db, T - m(35), [st("a", bikes=8, last=T - m(35))])
+    poll(db, T - m(30), [st("a", bikes=8, last=T - m(30))])
+    poll(db, T - m(10), [st("a", bikes=10, last=T - m(10))])
+    poll(db, T, [st("a", bikes=3, last=T)])
+    [alert] = open_alerts(db, now=T)
+    assert (alert.kind, alert.reason) == ("draining", "lost 5 bikes in 30 min")
+    assert [r[1:3] for r in all_exceptions(db)] == [("draining", T)]

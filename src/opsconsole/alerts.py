@@ -171,7 +171,7 @@ def evaluate_alerts(
     before the hold time is met again); once the condition is false the
     clear timer starts, and the alert closes when the condition has stayed
     false for ``close_after_clear_minutes``. Alerts of stations absent from
-    this poll close immediately. Draining is not evaluated (bikes_then is
+    this poll, or reported as not installed, close immediately. Draining is not evaluated (bikes_then is
     None for every station) unless an ok poll observed the fleet within
     two poll intervals before the drain window's start.
     """
@@ -179,7 +179,9 @@ def evaluate_alerts(
     views = _load_views(
         conn, polled_at, timedelta(minutes=s.drain_window_minutes), s.poll_interval_seconds
     )
-    present = {v.station for v in views}
+    # Stations present and installed. An absent or uninstalled station's
+    # alerts close immediately rather than waiting out the clear timer.
+    present = {v.station for v in views if v.is_installed is not False}
 
     raw: set[tuple[int, str]] = set()
     instant: set[Key] = set()
