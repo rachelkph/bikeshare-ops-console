@@ -143,3 +143,22 @@ def test_cli_maintain_exit_code_0(db, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
     db.commit()
     assert main(["maintain"]) == 0
+
+
+UNREACHABLE_DATABASE_URL = "postgresql://nouser:nopass@127.0.0.1:1/doesnotexist?connect_timeout=1"
+
+
+def test_cli_report_database_error_exit_code_3(monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", UNREACHABLE_DATABASE_URL)
+    assert main(["report"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "database error" in captured.err
+
+
+def test_cli_check_staleness_database_error_exit_code_3(monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", UNREACHABLE_DATABASE_URL)
+    assert main(["check-staleness"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "database error" in captured.err

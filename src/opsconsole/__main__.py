@@ -5,6 +5,11 @@ Subcommands: ``migrate``, ``poll [--once]``, ``maintain``,
 every invocation. Each command opens its own database connection (except
 ``poll`` without ``--once``, which runs forever and manages its own
 connection lifecycle) and closes it before returning.
+
+Exit codes: ``0`` success; ``1`` ``check-staleness`` found the collection
+stale, or ``poll --once`` failed; ``2`` invalid/missing configuration
+(``ConfigError``); ``3`` a database error (failed to connect, or a query
+failed once connected).
 """
 
 from __future__ import annotations
@@ -14,6 +19,8 @@ import logging
 import os
 import sys
 from datetime import datetime
+
+import psycopg
 
 from opsconsole import db
 from opsconsole.config import ConfigError, Settings
@@ -33,7 +40,13 @@ def _configure_logging() -> None:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="opsconsole")
+    parser = argparse.ArgumentParser(
+        prog="opsconsole",
+        description=(
+            "Exit codes: 0 ok; 1 check-staleness is stale, or poll --once failed; "
+            "2 config error; 3 database error."
+        ),
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("migrate")
     poll = sub.add_parser("poll")
@@ -68,7 +81,12 @@ def main(argv: list[str] | None = None) -> int:
             pass
         return 0
 
-    conn = db.connect(settings.database_url)
+    try:
+        conn = db.connect(settings.database_url)
+    except psycopg.Error as exc:
+        print(f"database error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 3
+
     try:
         if args.command == "migrate":
             applied = apply_migrations(conn)
@@ -100,6 +118,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         raise AssertionError(f"unhandled command: {args.command}")
+    except psycopg.Error as exc:
+        print(f"database error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 3
     finally:
         conn.close()
 
