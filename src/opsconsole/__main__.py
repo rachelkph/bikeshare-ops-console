@@ -36,9 +36,20 @@ logger = logging.getLogger(__name__)
 
 
 def _configure_logging() -> None:
+    """Configure root logging from LOG_LEVEL (case-insensitive; default INFO).
+
+    Raises ConfigError for an unknown level name, so a typo in the env file
+    is reported like any other config error (exit 2) instead of a traceback.
+    """
+    raw = os.environ.get("LOG_LEVEL") or "INFO"
+    level = logging.getLevelNamesMapping().get(raw.strip().upper())
+    if level is None:
+        raise ConfigError(
+            f"LOG_LEVEL must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL; got {raw!r}"
+        )
     logging.basicConfig(
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
-        level=os.environ.get("LOG_LEVEL", "INFO"),
+        level=level,
     )
 
 
@@ -89,10 +100,10 @@ def _print_report(report: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    _configure_logging()
     args = _build_parser().parse_args(argv)
 
     try:
+        _configure_logging()
         settings = Settings.from_env(os.environ)
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)

@@ -239,3 +239,19 @@ def test_cli_heartbeat_network_error_logs_warning_keeps_exit_0(db, monkeypatch, 
     with caplog.at_level(logging.WARNING, logger="opsconsole.__main__"):
         assert main(["check-staleness"]) == 0
     assert any("heartbeat" in r.message and "ConnectError" in r.message for r in caplog.records)
+
+
+def test_cli_invalid_log_level_is_config_error_exit_2(monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", UNREACHABLE_DATABASE_URL)
+    monkeypatch.setenv("LOG_LEVEL", "LOUD")
+    assert main(["report"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "LOG_LEVEL" in captured.err and "LOUD" in captured.err
+
+
+def test_cli_log_level_is_case_insensitive(db, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    monkeypatch.setenv("LOG_LEVEL", "warning")
+    db.commit()
+    assert main(["report"]) == 0
