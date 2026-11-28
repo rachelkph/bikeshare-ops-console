@@ -110,3 +110,58 @@ def test_run_maintenance_rolls_up_and_purges_then_commits(db):
         "select bikes from station_snapshots s join stations t on t.id = s.station "
         "where t.station_id = 'b'"
     ).fetchall() == [(2,)]
+
+
+def test_run_maintenance_catches_up_after_a_five_day_gap(db):
+    settings = Settings.from_env({"DATABASE_URL": "unused"})
+    last_rolled = H - timedelta(days=5)
+    # Polls every 30 minutes from the last rolled-up hour through H.
+    t = last_rolled
+    while t <= H + timedelta(minutes=30):
+        poll_at(db, t, [st("a")])
+        t += timedelta(minutes=30)
+    rollup_hourly(
+        db, start=last_rolled, end=last_rolled + timedelta(hours=1), interval_seconds=300
+    )
+    assert db.execute("select max(hour) from station_hourly").fetchone()[0] == last_rolled
+
+    run_maintenance(db, settings, H + timedelta(hours=1, minutes=5))  # end = H + 1h
+
+    hours = [
+        r[0] for r in db.execute("select hour from station_hourly order by hour").fetchall()
+    ]
+    expected = [last_rolled + timedelta(hours=k) for k in range(5 * 24 + 1)]
+    assert hours == expected  # every hour through H, not just the last 48
+
+
+def test_purge_never_deletes_snapshots_newer_than_newest_rolled_up_hour(db):
+    settings = Settings.from_env({"DATABASE_URL": "unused", "RETENTION_DAYS": "3"})
+    early = H - timedelta(days=10)
+    poll_at(db, early, [st("a", bikes=1)])
+    rollup_hourly(db, start=early, end=early + timedelta(hours=1), interval_seconds=300)
+    # Later, never-rolled-up snapshots (maintenance was down; they are also
+    # older than the 3-day retention window, so no run can roll them up now).
+    for k, bikes in enumerate([2, 3, 4], start=1):
+        poll_at(db, early + timedelta(hours=k), [st("a", bikes=bikes)])
+
+    rolled_up, purged = run_maintenance(db, settings, H)
+
+    # Cutoff is early + 1h (end of the newest rolled-up hour), not H - 3 days:
+    # only the bikes=1 row is before it, and it is the newest row before the
+    # cutoff, so it is kept too.
+    assert (rolled_up, purged) == (0, 0)
+    assert [
+        r[0] for r in db.execute("select bikes from station_snapshots order by polled_at")
+    ] == [1, 2, 3, 4]
+
+
+def test_purge_skipped_when_station_hourly_is_empty(db):
+    settings = Settings.from_env({"DATABASE_URL": "unused"})
+    poll_at(db, H - timedelta(days=200), [st("a", bikes=1)])
+    poll_at(db, H - timedelta(days=195), [st("a", bikes=2)])
+
+    rolled_up, purged = run_maintenance(db, settings, H)
+
+    assert db.execute("select count(*) from station_hourly").fetchone()[0] == 0
+    assert (rolled_up, purged) == (0, 0)
+    assert db.execute("select count(*) from station_snapshots").fetchone()[0] == 2

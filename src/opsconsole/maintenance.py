@@ -101,24 +101,91 @@ def purge_snapshots(conn: psycopg.Connection, *, cutoff: datetime) -> int:
     return cur.rowcount
 
 
+def _hour_floor(t: datetime) -> datetime:
+    return t.replace(minute=0, second=0, microsecond=0)
+
+
+def _hour_ceil(t: datetime) -> datetime:
+    floor = _hour_floor(t)
+    return floor if floor == t else floor + timedelta(hours=1)
+
+
+def rollup_window(
+    conn: psycopg.Connection, now: datetime, retention_days: int
+) -> tuple[datetime, datetime] | None:
+    """The [start, end) range of whole hours the next maintenance run rolls up.
+
+    ``end`` is ``now`` truncated to the hour. ``start`` re-rolls at least the
+    48 hours before ``end`` (so late-arriving polls near the boundary get
+    counted), and reaches further back to catch up on every hour since the
+    newest hour already in ``station_hourly`` (or, if that table is empty,
+    since the first successful poll), so a maintenance outage longer than
+    48 hours loses nothing. ``start`` is never earlier than the first whole
+    hour inside the retention window, since snapshots older than that may
+    already have been purged. Returns None when there are no successful
+    polls at all.
+    """
+    end = _hour_floor(now)
+    newest_hour, first_ok = conn.execute(
+        "SELECT (SELECT max(hour) FROM station_hourly), "
+        "(SELECT min(polled_at) FROM polls WHERE ok)"
+    ).fetchone()
+    if first_ok is None:
+        return None
+
+    catch_up_from = (
+        newest_hour + timedelta(hours=1) if newest_hour is not None else _hour_floor(first_ok)
+    )
+    start = min(end - timedelta(hours=48), catch_up_from)
+    start = max(start, _hour_ceil(now - timedelta(days=retention_days)))
+    return start, end
+
+
+def purge_cutoff(
+    conn: psycopg.Connection, now: datetime, retention_days: int
+) -> datetime | None:
+    """The snapshot purge cutoff, or None if nothing may be purged yet.
+
+    ``now - retention_days``, but never later than the end of the newest
+    rolled-up hour, so snapshots that have not been rolled up into
+    ``station_hourly`` yet are never deleted. None when ``station_hourly``
+    is empty (nothing has been rolled up, so nothing is safe to delete).
+    """
+    newest_hour = conn.execute("SELECT max(hour) FROM station_hourly").fetchone()[0]
+    if newest_hour is None:
+        return None
+    return min(now - timedelta(days=retention_days), newest_hour + timedelta(hours=1))
+
+
 def run_maintenance(
     conn: psycopg.Connection, settings: Settings, now: datetime
 ) -> tuple[int, int]:
-    """Roll up the 48 completed hours before now, purge old snapshots, and commit.
+    """Roll up completed hours (see ``rollup_window``), purge old snapshots
+    (see ``purge_cutoff``), and commit.
 
     Returns (rows rolled up, rows purged).
     """
-    end = now.replace(minute=0, second=0, microsecond=0)
-    start = end - timedelta(hours=48)
-    cutoff = now - timedelta(days=settings.retention_days)
+    rolled_up = 0
+    window = rollup_window(conn, now, settings.retention_days)
+    if window is not None:
+        start, end = window
+        rolled_up = rollup_hourly(
+            conn, start=start, end=end, interval_seconds=settings.poll_interval_seconds
+        )
 
-    rolled_up = rollup_hourly(
-        conn, start=start, end=end, interval_seconds=settings.poll_interval_seconds
-    )
-    purged = purge_snapshots(conn, cutoff=cutoff)
+    purged = 0
+    cutoff = purge_cutoff(conn, now, settings.retention_days)
+    if cutoff is not None:
+        purged = purge_snapshots(conn, cutoff=cutoff)
     conn.commit()
 
-    logger.info("maintenance: rolled_up=%d purged=%d", rolled_up, purged)
+    logger.info(
+        "maintenance: rolled_up=%d purged=%d window=%s purge_cutoff=%s",
+        rolled_up,
+        purged,
+        f"{window[0].isoformat()}..{window[1].isoformat()}" if window else None,
+        cutoff.isoformat() if cutoff else None,
+    )
     return rolled_up, purged
 
 
