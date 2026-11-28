@@ -13,3 +13,6 @@ backups/
 
 # private planning notes (kept local, never published)
 docs/PLAN.md
+
+web/node_modules
+web/dist
