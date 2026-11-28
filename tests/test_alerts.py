@@ -1,0 +1,194 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from conftest import st
+
+from opsconsole import db as db_module
+from opsconsole.alerts import (
+    AlertClosed,
+    AlertNotFound,
+    acknowledge,
+    evaluate_alerts,
+    open_alerts,
+    reason_text,
+)
+from opsconsole.config import Settings
+
+T = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+S = Settings.from_env({"DATABASE_URL": "x"})
+
+
+def m(n):
+    return timedelta(minutes=n)
+
+
+def poll(db, t, statuses, feed=None):
+    """ensure_stations + write_poll + record_poll(ok) + evaluate_alerts, at time t."""
+    feed = t if feed is None else feed
+    ids, _ = db_module.ensure_stations(db, [(s.station_id, None) for s in statuses])
+    rows = db_module.write_poll(db, t, statuses, ids)
+    db_module.record_poll(
+        db,
+        db_module.PollRecord(
+            polled_at=t, ok=True, feed_last_updated=feed,
+            stations_seen=len(statuses), rows_inserted=rows,
+        ),
+    )
+    return evaluate_alerts(db, polled_at=t, feed_last_updated=feed, settings=S)
+
+
+def all_exceptions(db):
+    return db.execute(
+        "SELECT s.station_id, e.kind, e.opened_at, e.closed_at, e.clear_since "
+        "FROM exceptions e LEFT JOIN stations s ON s.id = e.station ORDER BY e.id"
+    ).fetchall()
+
+
+def test_empty_opens_only_after_hold(db):
+    assert poll(db, T, [st("a", bikes=0, last=T)]).opened == 0
+    assert poll(db, T + m(5), [st("a", bikes=0, last=T + m(5))]).opened == 0
+    assert all_exceptions(db) == []
+    changes = poll(db, T + m(10), [st("a", bikes=0, last=T + m(10))])
+    assert changes.opened == 1 and changes.closed == 0
+    assert all_exceptions(db) == [("a", "empty", T + m(10), None, None)]
+
+
+def test_draining_opens_immediately(db):
+    poll(db, T - m(30), [st("a", bikes=8, last=T - m(30))])
+    assert all_exceptions(db) == []
+    poll(db, T, [st("a", bikes=3, last=T)])
+    assert all_exceptions(db) == [("a", "draining", T, None, None)]
+
+
+def test_close_after_clear_with_reset(db):
+    for k in (0, 5, 10):
+        poll(db, T + m(k), [st("a", bikes=0, last=T + m(k))])
+    assert all_exceptions(db) == [("a", "empty", T + m(10), None, None)]
+
+    poll(db, T + m(15), [st("a", bikes=2, last=T + m(15))])
+    assert all_exceptions(db) == [("a", "empty", T + m(10), None, T + m(15))]
+
+    poll(db, T + m(20), [st("a", bikes=0, last=T + m(20))])
+    assert all_exceptions(db) == [("a", "empty", T + m(10), None, None)]
+
+    poll(db, T + m(25), [st("a", bikes=2, last=T + m(25))])
+    poll(db, T + m(30), [st("a", bikes=2, last=T + m(30))])
+    assert all_exceptions(db) == [("a", "empty", T + m(10), None, T + m(25))]
+
+    changes = poll(db, T + m(35), [st("a", bikes=2, last=T + m(35))])
+    assert changes.closed == 1
+    assert all_exceptions(db) == [("a", "empty", T + m(10), T + m(35), T + m(25))]
+
+
+def test_absent_station_closes_its_alerts(db):
+    for k in (0, 10):
+        poll(db, T + m(k), [st("a", last=T + m(k)), st("b", bikes=0, last=T + m(k))])
+    assert [(r[0], r[1], r[3]) for r in all_exceptions(db)] == [("b", "empty", None)]
+
+    changes = poll(db, T + m(15), [st("a", last=T + m(15))])
+    assert changes.closed == 1
+    assert [(r[0], r[1], r[3]) for r in all_exceptions(db)] == [("b", "empty", T + m(15))]
+    rows = db.execute(
+        "SELECT count(*) FROM station_conditions c JOIN stations s ON s.id = c.station "
+        "WHERE s.station_id = 'b'"
+    ).fetchone()
+    assert rows == (0,)
+
+
+def test_feed_stale_single_row(db):
+    poll(db, T, [st("a", last=T)], feed=T - m(20))
+    poll(db, T + m(5), [st("a", last=T + m(5))], feed=T - m(20))
+    assert all_exceptions(db) == [(None, "feed_stale", T, None, None)]
+
+
+def test_ack_sets_note_but_stays_open(db):
+    poll(db, T - m(30), [st("a", bikes=8, last=T - m(30))])
+    poll(db, T, [st("a", bikes=3, last=T)])
+    [alert] = open_alerts(db, now=T)
+    acked = acknowledge(db, alert.id, "truck en route", now=T + m(1))
+    assert acked.id == alert.id
+    assert acked.acknowledged_at == T + m(1) and acked.note == "truck en route"
+    assert db.execute(
+        "SELECT closed_at, acknowledged_at, note FROM exceptions WHERE id = %s", (alert.id,)
+    ).fetchone() == (None, T + m(1), "truck en route")
+    [listed] = open_alerts(db, now=T + m(2))
+    assert listed.id == alert.id and listed.note == "truck en route"
+
+    again = acknowledge(db, alert.id, "second look", now=T + m(3))
+    assert again.acknowledged_at == T + m(3) and again.note == "second look"
+
+
+def test_ack_unknown_and_closed_raise(db):
+    with pytest.raises(AlertNotFound):
+        acknowledge(db, 999, "x", now=T)
+
+    for k in (0, 10):
+        poll(db, T + m(k), [st("a", bikes=0, last=T + m(k))])
+    [alert] = open_alerts(db, now=T + m(10))
+    poll(db, T + m(15), [])  # station absent → closed
+    with pytest.raises(AlertClosed):
+        acknowledge(db, alert.id, "x", now=T + m(16))
+    assert issubclass(AlertNotFound, LookupError) and issubclass(AlertClosed, LookupError)
+
+
+def test_open_alerts_order(db):
+    def at(k, a_bikes=0, b_bikes=3, c_bikes=8, feed=None):
+        t = T + m(k)
+        return poll(
+            db, t,
+            [st("a", bikes=a_bikes, last=t), st("b", bikes=b_bikes, last=t),
+             st("c", bikes=c_bikes, last=t), st("d", last=None)],
+            feed=feed,
+        )
+
+    at(-30)                       # a empty since T-30; d stale opens now
+    at(-20, b_bikes=0)            # a's empty opens; b empty since T-20
+    at(-10, b_bikes=0)            # b's empty opens
+    at(0, b_bikes=0, c_bikes=3, feed=T - m(20))  # c draining, feed stale
+
+    alerts = open_alerts(db, now=T)
+    assert [(a.station_id, a.kind) for a in alerts] == [
+        (None, "feed_stale"),
+        ("a", "empty"),
+        ("b", "empty"),
+        ("c", "draining"),
+        ("d", "stale"),
+    ]
+    assert [a.severity for a in alerts] == [4, 3, 3, 2, 1]
+    assert [a.reason for a in alerts] == [
+        "feed not updated for 20 min",
+        "0 bikes for 30 min while renting",
+        "0 bikes for 20 min while renting",
+        "lost 5 bikes in 30 min",
+        "no report ever received",
+    ]
+    feed_alert = alerts[0]
+    assert feed_alert.name is None
+    j = alerts[1].to_json()
+    assert j["opened_at"] == (T - m(20)).isoformat() and j["acknowledged_at"] is None
+    assert j["station_id"] == "a" and j["kind"] == "empty" and j["severity"] == 3
+
+
+def test_full_and_stale_reasons(db):
+    for k in (0, 10):
+        poll(db, T + m(k), [st("a", docks=0, last=T - m(70))])
+    alerts = open_alerts(db, now=T + m(12))
+    assert [(a.kind, a.reason) for a in alerts] == [
+        ("full", "0 open docks for 12 min while returning"),
+        ("stale", "no report for 82 min"),
+    ]
+
+
+def test_reason_text():
+    assert reason_text("empty", minutes=12, drop=None, window=30) == (
+        "0 bikes for 12 min while renting"
+    )
+    assert reason_text("full", minutes=3, drop=None, window=30) == (
+        "0 open docks for 3 min while returning"
+    )
+    assert reason_text("draining", minutes=0, drop=6, window=30) == "lost 6 bikes in 30 min"
+    assert reason_text("stale", minutes=75, drop=None, window=30) == "no report for 75 min"
+    assert reason_text("stale", minutes=None, drop=None, window=30) == "no report ever received"
+    assert reason_text("feed_stale", minutes=18, drop=None, window=30) == (
+        "feed not updated for 18 min"
+    )
