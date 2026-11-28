@@ -7,6 +7,7 @@ the transaction. ``run_maintenance`` is the one entry point that commits.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import psycopg
@@ -119,3 +120,92 @@ def run_maintenance(
 
     logger.info("maintenance: rolled_up=%d purged=%d", rolled_up, purged)
     return rolled_up, purged
+
+
+@dataclass
+class StalenessResult:
+    ok: bool
+    message: str
+
+
+def check_staleness(
+    conn: psycopg.Connection, now: datetime, stale_after_minutes: int
+) -> StalenessResult:
+    """Check whether the collection is up to date as of ``now``. Read-only.
+
+    Not ok when there is no successful poll, when the newest successful
+    poll is older than ``stale_after_minutes``, or when that poll's
+    ``feed_last_updated`` is older than ``stale_after_minutes`` (the feed
+    itself has stopped updating even though polling succeeds).
+    """
+    threshold = timedelta(minutes=stale_after_minutes)
+    row = conn.execute(
+        "SELECT polled_at, feed_last_updated FROM polls WHERE ok "
+        "ORDER BY polled_at DESC LIMIT 1"
+    ).fetchone()
+
+    if row is None:
+        return StalenessResult(False, "no successful poll has been recorded")
+
+    polled_at, feed_last_updated = row
+    poll_age = now - polled_at
+    if poll_age > threshold:
+        return StalenessResult(
+            False,
+            f"last successful poll was {poll_age} ago, older than the "
+            f"{stale_after_minutes}m threshold",
+        )
+
+    if feed_last_updated is not None:
+        feed_age = now - feed_last_updated
+        if feed_age > threshold:
+            return StalenessResult(
+                False,
+                f"feed's last_updated was {feed_age} ago, older than the "
+                f"{stale_after_minutes}m threshold",
+            )
+
+    return StalenessResult(True, "fresh")
+
+
+def collection_report(conn: psycopg.Connection) -> dict:
+    """Summarize the collection so far. Read-only.
+
+    ``change_ratio`` is ``sum(rows_inserted) / candidate_rows`` over
+    successful polls, or ``None`` when ``candidate_rows`` is zero or NULL
+    (no successful polls recorded).
+    """
+    row = conn.execute(
+        """
+        SELECT
+            (SELECT count(*) FROM station_snapshots) AS snapshots,
+            min(polled_at) AS first_polled_at,
+            max(polled_at) AS last_polled_at,
+            count(*) FILTER (WHERE ok) AS polls_ok,
+            count(*) FILTER (WHERE NOT ok) AS polls_failed,
+            sum(stations_seen) FILTER (WHERE ok) AS candidate_rows,
+            sum(rows_inserted) FILTER (WHERE ok) AS rows_inserted
+        FROM polls
+        """
+    ).fetchone()
+    (
+        snapshots,
+        first_polled_at,
+        last_polled_at,
+        polls_ok,
+        polls_failed,
+        candidate_rows,
+        rows_inserted,
+    ) = row
+
+    change_ratio = rows_inserted / candidate_rows if candidate_rows else None
+
+    return {
+        "snapshots": snapshots,
+        "first_polled_at": first_polled_at,
+        "last_polled_at": last_polled_at,
+        "polls_ok": polls_ok,
+        "polls_failed": polls_failed,
+        "candidate_rows": candidate_rows,
+        "change_ratio": change_ratio,
+    }
