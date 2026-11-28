@@ -23,11 +23,22 @@ mkdir -p "$BACKUP_DIR"
 timestamp="$(date -u +%Y%m%d-%H%M%S)"
 dump_file="${BACKUP_DIR}/opsconsole-${timestamp}.dump"
 
-echo "backup.sh: dumping to ${dump_file}"
-pg_dump -Fc --dbname="$DATABASE_URL" --file="$dump_file"
+partial_file="${dump_file}.partial"
+
+# Dump to a .partial file and rename only on success, so a failed or
+# interrupted pg_dump never leaves a truncated file named *.dump (which a
+# restore would pick as "the newest backup"). A leftover .partial from a
+# killed run is cleaned up by the prune step below. set -e aborts before
+# the mv if pg_dump fails.
+echo "backup.sh: dumping to ${partial_file}"
+pg_dump -Fc --dbname="$DATABASE_URL" --file="$partial_file"
+mv -- "$partial_file" "$dump_file"
+echo "backup.sh: wrote ${dump_file}"
 
 echo "backup.sh: deleting dumps older than ${RETENTION_DAYS} days from ${BACKUP_DIR}"
 find "$BACKUP_DIR" -maxdepth 1 -name 'opsconsole-*.dump' -mtime "+${RETENTION_DAYS}" -delete
+# Leftover partial dumps from interrupted runs (never the one just renamed).
+find "$BACKUP_DIR" -maxdepth 1 -name 'opsconsole-*.dump.partial' -mmin +60 -delete
 
 if [[ -n "${BACKUP_UPLOAD_CMD:-}" ]]; then
   echo "backup.sh: running BACKUP_UPLOAD_CMD on ${dump_file}"
