@@ -122,8 +122,14 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
 
         from opsconsole.api.app import create_app
+        from opsconsole.api.live import WS_MAX_MESSAGE_BYTES
 
-        uvicorn.run(create_app(settings), host=settings.api_host, port=settings.api_port)
+        uvicorn.run(
+            create_app(settings),
+            host=settings.api_host,
+            port=settings.api_port,
+            ws_max_size=WS_MAX_MESSAGE_BYTES,
+        )
         return 0
 
     try:

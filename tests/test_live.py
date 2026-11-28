@@ -392,3 +392,14 @@ def test_ws_rejects_foreign_origin(settings, pool):
     with client.websocket_connect("/api/ws") as ws:
         ws.send_text("ping")
 
+
+@pytest.mark.db
+def test_ws_closes_on_oversize_frame(settings, pool):
+    from starlette.websockets import WebSocketDisconnect
+
+    client = TestClient(_app(settings, pool))
+    with client.websocket_connect("/api/ws") as ws:
+        ws.send_text("x" * 5000)
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_text()
+    assert exc.value.code == 1009

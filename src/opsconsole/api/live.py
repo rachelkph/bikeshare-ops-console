@@ -37,6 +37,7 @@ from opsconsole.poller import POLL_CHANNEL
 logger = logging.getLogger(__name__)
 
 SEND_TIMEOUT_SECONDS = 5.0
+WS_MAX_MESSAGE_BYTES = 4096  # browsers only send small ``rendered`` acks
 _RECENT_POLLS = 64  # notified_at kept in memory for this many recent polls
 
 

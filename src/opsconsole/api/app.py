@@ -25,7 +25,12 @@ from pydantic import BaseModel, Field
 
 from opsconsole.alerts import Alert, AlertClosed, AlertNotFound, acknowledge, open_alerts
 from opsconsole.api import queries
-from opsconsole.api.live import Hub, handle_client_message, listen_loop
+from opsconsole.api.live import (
+    WS_MAX_MESSAGE_BYTES,
+    Hub,
+    handle_client_message,
+    listen_loop,
+)
 from opsconsole.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -175,8 +180,13 @@ def create_app(
                 message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
                     break
+                text, data = message.get("text"), message.get("bytes")
+                size = len(text.encode()) if text is not None else len(data or b"")
+                if size > WS_MAX_MESSAGE_BYTES:
+                    await websocket.close(code=1009)  # message too big
+                    break
                 try:
-                    await handle_client_message(hub, pool, message.get("text"), acked)
+                    await handle_client_message(hub, pool, text, acked)
                 except Exception:  # a bad message never closes the socket
                     logger.exception("failed to handle websocket message")
         finally:
