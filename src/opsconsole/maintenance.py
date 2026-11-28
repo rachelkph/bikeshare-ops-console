@@ -32,6 +32,7 @@ SELECT s.id, date_trunc('hour', p.polled_at) AS hour,
        LEAST(60, ROUND(SUM(p.w) FILTER (WHERE x.docks = 0 AND x.is_returning) / 60))::smallint,
        LEAST(60, ROUND(SUM(p.w) / 60))::smallint
 FROM pr p CROSS JOIN stations s
+JOIN station_latest l ON l.station = s.id AND p.polled_at <= l.polled_at
 JOIN LATERAL (SELECT * FROM station_snapshots z
               WHERE z.station = s.id AND z.polled_at <= p.polled_at
               ORDER BY z.polled_at DESC LIMIT 1) x ON true
@@ -65,6 +66,12 @@ def rollup_hourly(
     ``interval_seconds``), and attributes the weight to the poll's hour.
     Stations with no snapshot row as of a poll, or whose latest snapshot as
     of that poll has ``is_installed = false``, are skipped for that poll.
+    A station is also skipped for any poll after the last poll at which it
+    was still present in the feed (``station_latest.polled_at``), so a
+    station that vanishes from the feed stops accruing rollup rows instead
+    of being rolled up forever with frozen, stale values. (A station that
+    is briefly absent and then reappears is still counted during the gap,
+    since ``station_latest`` only records its most recent appearance.)
     """
     cur = conn.execute(
         _UPSERT_SQL,

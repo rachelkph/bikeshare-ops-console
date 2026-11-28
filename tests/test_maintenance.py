@@ -73,6 +73,22 @@ def test_purge_keeps_newest_row_before_cutoff(db):
     assert db.execute("select bikes from station_snapshots").fetchall() == [(2,)]
 
 
+def test_vanished_station_not_rolled_up_after_last_seen(db):
+    # "a" and "b" both appear at H and H+5; after that only "a" keeps polling
+    # through H+60. "b" is last seen (station_latest) at H+5, so it must stop
+    # accruing rollup weight after that, even though its last snapshot is
+    # still sitting there and every later poll still samples every station.
+    poll_at(db, H, [st("a"), st("b")])
+    poll_at(db, H + timedelta(minutes=5), [st("a"), st("b")])
+    for m in range(10, 61, 5):
+        poll_at(db, H + timedelta(minutes=m), [st("a")])
+
+    rollup_hourly(db, start=H, end=H + timedelta(hours=1), interval_seconds=300)
+
+    assert hourly(db, "b", H).minutes_observed == 10  # its 2 samples, 2 x 300 s
+    assert hourly(db, "a", H).minutes_observed == 60
+
+
 def test_run_maintenance_rolls_up_and_purges_then_commits(db):
     settings = Settings.from_env({"DATABASE_URL": "unused"})  # retention_days=90 default
     now = H + timedelta(hours=1, minutes=5)  # end truncates to H + 1h; H falls in [end-48h, end)
@@ -84,10 +100,12 @@ def test_run_maintenance_rolls_up_and_purges_then_commits(db):
     rolled_up, purged = run_maintenance(db, settings, now)
     assert db.info.transaction_status == TransactionStatus.IDLE  # committed
 
-    # Both "a" (polled at H) and "b" (sampled at H via its own latest snapshot,
-    # since every known station is sampled at every in-range poll) get a row.
-    assert (rolled_up, purged) == (2, 1)
+    # "b" was last seen 195 days before H (station_latest.polled_at), long
+    # before the rollup window's start, so it gets no hour-H row; only "a"
+    # (polled at H) does.
+    assert (rolled_up, purged) == (1, 1)
     assert hourly(db, "a", H) is not None
+    assert hourly(db, "b", H) is None
     assert db.execute(
         "select bikes from station_snapshots s join stations t on t.id = s.station "
         "where t.station_id = 'b'"
