@@ -18,7 +18,7 @@ stop and fix the doc before carrying on.
 The server clones the code from GitHub, so it has to be there first. The
 code currently lives only on your Mac, on the `phase-0-poller` branch, and
 the existing commits carry your Mac's hostname-based email address
-(`rachelpham@Mac-….lan`). Since the repo will be public, switch to GitHub's
+(something like `you@Your-Mac.lan`). Since the repo will be public, switch to GitHub's
 private "noreply" address and rewrite the existing commits to use it
 **before** the first push (once pushed, history is public for good).
 
@@ -33,7 +33,7 @@ Copy it.
 ```bash
 cd ~/bikeshare-ops-console
 git status
-git config --global user.name "Rachel Pham"
+git config --global user.name "your-github-username"
 ```
 
 `git status` should say `nothing to commit, working tree clean`; if it
