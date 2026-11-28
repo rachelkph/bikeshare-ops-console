@@ -73,3 +73,17 @@ def test_region_station_ids_filters_by_region(db):
         ],
     )
     assert region_station_ids(db, "71") == {"a"}
+
+
+def test_repeated_ensure_stations_does_not_burn_identity_values(db):
+    stations = [("a", None), ("b", "42"), ("c", None)]
+    ensure_stations(db, stations)
+    max_before = db.execute("select max(id) from stations").fetchone()[0]
+    for _ in range(5):
+        ensure_stations(db, stations)
+    # A genuinely new station gets the very next identity value: nothing was
+    # consumed by the repeated calls above.
+    ids, new = ensure_stations(db, [*stations, ("d", None)])
+    assert new == {"d"}
+    assert db.execute("select max(id) from stations").fetchone()[0] == max_before + 1
+    assert ids["d"] == max_before + 1

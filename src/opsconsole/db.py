@@ -43,12 +43,22 @@ def ensure_stations(
     }
     new = {sid for sid in unique_ids if sid not in existing}
 
-    with conn.cursor() as cur:
-        cur.executemany(
-            "INSERT INTO stations (station_id, legacy_id) VALUES (%s, %s) "
-            "ON CONFLICT (station_id) DO NOTHING",
-            items,
-        )
+    # Insert only the ids not already present. Postgres evaluates the
+    # identity default before checking ON CONFLICT, so inserting every
+    # station on every poll would burn one identity value per station per
+    # poll even when nothing is inserted (and eventually overflow the
+    # column). ON CONFLICT stays as a guard against a concurrent insert.
+    to_insert: dict[str, str | None] = {}
+    for sid, legacy_id in items:
+        if sid in new and sid not in to_insert:
+            to_insert[sid] = legacy_id
+    if to_insert:
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO stations (station_id, legacy_id) VALUES (%s, %s) "
+                "ON CONFLICT (station_id) DO NOTHING",
+                list(to_insert.items()),
+            )
 
     rows = conn.execute(
         "SELECT station_id, id FROM stations WHERE station_id = ANY(%s)",
