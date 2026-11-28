@@ -19,18 +19,22 @@ _LATEST_OK_POLL_SQL = (
 # A station's state is its highest-severity open alert's kind, else
 # "inactive" (is_installed is False) or "ok". feed_stale alerts have no
 # station, so they never affect a per-station state here.
+#
+# The top open alert per station comes from one set-based DISTINCT ON over
+# the open rows, joined once. (A per-station LATERAL lookup re-scanned the
+# whole exceptions table -- closed rows are never deleted -- once per
+# station.)
 _LIVE_SQL = """
 SELECT s.station_id, s.name, s.lat, s.lon, s.capacity,
        l.bikes, l.ebikes, l.docks, l.is_installed, l.is_renting, l.is_returning,
        l.last_reported, a.kind
 FROM station_latest l
 JOIN stations s ON s.id = l.station
-LEFT JOIN LATERAL (
-    SELECT e.kind FROM exceptions e
-    WHERE e.station = l.station AND e.closed_at IS NULL
-    ORDER BY e.severity DESC, e.opened_at ASC
-    LIMIT 1
-) a ON true
+LEFT JOIN (
+    SELECT DISTINCT ON (e.station) e.station, e.kind FROM exceptions e
+    WHERE e.closed_at IS NULL AND e.station IS NOT NULL
+    ORDER BY e.station, e.severity DESC, e.opened_at ASC
+) a ON a.station = l.station
 WHERE l.polled_at = %(polled_at)s
 ORDER BY s.station_id
 """

@@ -212,3 +212,38 @@ def test_ack_unknown_and_closed(client, seeded):
 def test_cors_header(client):
     r = client.get("/api/stations/live", headers={"Origin": "http://localhost:5173"})
     assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+def _exception_scan_loops(plan: dict) -> list[int]:
+    """Actual loop counts of every plan node that scans the exceptions table."""
+    loops = []
+    if plan.get("Relation Name") == "exceptions":
+        loops.append(plan["Actual Loops"])
+    for child in plan.get("Plans", []):
+        loops.extend(_exception_scan_loops(child))
+    return loops
+
+
+def test_live_state_with_many_closed_exceptions(db, client, seeded):
+    # 10k closed alerts on the seeded stations: they must not change any
+    # state, and the open-alert lookup must scan exceptions once, not once
+    # per station.
+    db.execute(
+        "INSERT INTO exceptions (station, kind, severity, opened_at, closed_at) "
+        "SELECT s.id, 'full', 3, %s - make_interval(mins => g), %s - make_interval(mins => g) "
+        "FROM stations s CROSS JOIN generate_series(1, 2500) g",
+        (seeded, seeded),
+    )
+    db.commit()
+    assert db.execute("SELECT count(*) FROM exceptions WHERE closed_at IS NOT NULL").fetchone()[0] >= 10000
+
+    by_id = {s["station_id"]: s["state"] for s in client.get("/api/stations/live").json()["stations"]}
+    assert by_id == {"a": "empty", "b": "inactive", "c": "ok"}
+
+    from opsconsole.api.queries import _LIVE_SQL
+
+    [[plan]] = db.execute(
+        "EXPLAIN (ANALYZE, FORMAT JSON) " + _LIVE_SQL, {"polled_at": seeded}
+    ).fetchone()
+    loops = _exception_scan_loops(plan["Plan"])
+    assert loops and all(n == 1 for n in loops), loops
