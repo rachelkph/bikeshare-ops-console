@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly timer for opsconsole-backup.service
+Documentation=https://github.com/rachelkph/bikeshare-ops-console
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+Persistent=true
+Unit=opsconsole-backup.service
+
+[Install]
+WantedBy=timers.target

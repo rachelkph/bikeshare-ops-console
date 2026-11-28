@@ -1,0 +1,23 @@
+[Unit]
+Description=Bikeshare ops console daily maintenance (hourly rollup + retention purge)
+Documentation=https://github.com/rachelkph/bikeshare-ops-console
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=opsconsole
+Group=opsconsole
+WorkingDirectory=/opt/opsconsole
+EnvironmentFile=/etc/opsconsole.env
+ExecStart=/opt/opsconsole/.venv/bin/python -m opsconsole maintain
+
+# Hardening. This command only talks to Postgres; it writes nothing to disk
+# besides its stdout/stderr (captured by journald).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+# Triggered only by opsconsole-maintain.timer; no [Install] section, so
+# `systemctl enable` is done on the timer, not on this service.

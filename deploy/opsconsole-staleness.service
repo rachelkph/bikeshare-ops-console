@@ -1,0 +1,28 @@
+[Unit]
+Description=Bikeshare ops console staleness check
+Documentation=https://github.com/rachelkph/bikeshare-ops-console
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=opsconsole
+Group=opsconsole
+WorkingDirectory=/opt/opsconsole
+EnvironmentFile=/etc/opsconsole.env
+ExecStart=/opt/opsconsole/.venv/bin/python -m opsconsole check-staleness
+
+# Exit code 1 (stale, or no successful poll recorded) makes this unit fail,
+# which shows up in `systemctl --failed` and the journal. That failure, plus
+# an optional HEARTBEAT_URL dead-man's-switch service, is the actual alert —
+# see docs/deploy.md "Decisions you still need to make".
+
+# Hardening. This command only talks to Postgres; it writes nothing to disk
+# besides its stdout/stderr (captured by journald).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+# Triggered only by opsconsole-staleness.timer; no [Install] section, so
+# `systemctl enable` is done on the timer, not on this service.

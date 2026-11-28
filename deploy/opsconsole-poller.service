@@ -1,0 +1,25 @@
+[Unit]
+Description=Bikeshare ops console poller (continuous)
+Documentation=https://github.com/rachelkph/bikeshare-ops-console
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opsconsole
+Group=opsconsole
+WorkingDirectory=/opt/opsconsole
+EnvironmentFile=/etc/opsconsole.env
+ExecStart=/opt/opsconsole/.venv/bin/python -m opsconsole poll
+Restart=always
+RestartSec=10
+
+# Hardening. The poller writes nothing to disk besides its stdout/stderr
+# (captured by journald), so it needs no ReadWritePaths.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

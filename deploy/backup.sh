@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Nightly backup of the opsconsole database to a local directory, with an
+# optional off-server upload. Run by opsconsole-backup.service, which
+# supplies DATABASE_URL (and, optionally, BACKUP_UPLOAD_CMD) via
+# EnvironmentFile=/etc/opsconsole.env. Can also be run manually, with those
+# variables exported first.
+#
+# Usage: deploy/backup.sh
+# Requires: pg_dump on PATH (from the postgresql-16 / postgresql-client
+# package), DATABASE_URL set.
+set -euo pipefail
+
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/opsconsole}"
+RETENTION_DAYS=7
+
+if [[ -z "${DATABASE_URL:-}" ]]; then
+  echo "backup.sh: DATABASE_URL is not set" >&2
+  exit 1
+fi
+
+mkdir -p "$BACKUP_DIR"
+
+timestamp="$(date -u +%Y%m%d-%H%M%S)"
+dump_file="${BACKUP_DIR}/opsconsole-${timestamp}.dump"
+
+echo "backup.sh: dumping to ${dump_file}"
+pg_dump -Fc --dbname="$DATABASE_URL" --file="$dump_file"
+
+echo "backup.sh: deleting dumps older than ${RETENTION_DAYS} days from ${BACKUP_DIR}"
+find "$BACKUP_DIR" -maxdepth 1 -name 'opsconsole-*.dump' -mtime "+${RETENTION_DAYS}" -delete
+
+if [[ -n "${BACKUP_UPLOAD_CMD:-}" ]]; then
+  echo "backup.sh: running BACKUP_UPLOAD_CMD on ${dump_file}"
+  # BACKUP_UPLOAD_CMD may itself contain arguments (e.g. "rclone copy --config
+  # /etc/rclone.conf"), so it is intentionally left unquoted/unexpanded here
+  # to split on whitespace; the dump file is appended as the final argument.
+  # shellcheck disable=SC2086
+  $BACKUP_UPLOAD_CMD "$dump_file"
+else
+  echo "backup.sh: BACKUP_UPLOAD_CMD not set, skipping off-server upload"
+fi
+
+echo "backup.sh: done"

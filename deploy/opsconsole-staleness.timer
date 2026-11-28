@@ -1,0 +1,11 @@
+[Unit]
+Description=Every-5-minutes timer for opsconsole-staleness.service
+Documentation=https://github.com/rachelkph/bikeshare-ops-console
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=opsconsole-staleness.service
+
+[Install]
+WantedBy=timers.target

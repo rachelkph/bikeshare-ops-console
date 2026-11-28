@@ -1,0 +1,24 @@
+[Unit]
+Description=Nightly backup of the opsconsole database
+Documentation=https://github.com/rachelkph/bikeshare-ops-console
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=opsconsole
+Group=opsconsole
+WorkingDirectory=/opt/opsconsole
+EnvironmentFile=/etc/opsconsole.env
+ExecStart=/opt/opsconsole/deploy/backup.sh
+
+# Hardening. Needs write access only to the backup directory; everything
+# else is read-only.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/backups/opsconsole
+
+# Triggered only by opsconsole-backup.timer; no [Install] section, so
+# `systemctl enable` is done on the timer, not on this service.
