@@ -1,0 +1,30 @@
+[project]
+name = "opsconsole"
+version = "0.1.0"
+description = "Bikeshare ops console poller and backend"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.27",
+    "psycopg[binary]>=3.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/opsconsole"]
+
+[tool.pytest.ini_options]
+markers = [
+    "db: needs TEST_DATABASE_URL",
+]
+
+[tool.ruff]
+line-length = 100

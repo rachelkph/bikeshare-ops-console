@@ -1,0 +1,98 @@
+"""Runtime configuration loaded from environment variables.
+
+See docs/data-notes.md for the feed facts (ttl, etc.) that justify the
+validation rules below.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
+
+FEED_TTL_SECONDS = 60
+
+
+class ConfigError(Exception):
+    """Raised when environment configuration is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    poll_interval_seconds: int = 300
+    retention_days: int = 90
+    region_id: str | None = None
+    status_url: str = "https://gbfs.citibikenyc.com/gbfs/en/station_status.json"
+    info_url: str = "https://gbfs.citibikenyc.com/gbfs/en/station_information.json"
+    user_agent: str = (
+        "bikeshare-ops-console/0.1 (+https://github.com/rachelkph/bikeshare-ops-console)"
+    )
+    http_timeout_seconds: float = 20.0
+    max_retries: int = 3
+    info_refresh_hours: int = 24
+    stale_after_minutes: int = 15
+    heartbeat_url: str | None = None
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
+        def get(name: str) -> str | None:
+            value = env.get(name.upper())
+            if value is None or value == "":
+                return None
+            return value
+
+        database_url = get("database_url")
+        if database_url is None:
+            raise ConfigError("DATABASE_URL is required but not set")
+
+        int_fields = {
+            "poll_interval_seconds",
+            "retention_days",
+            "max_retries",
+            "info_refresh_hours",
+            "stale_after_minutes",
+        }
+        float_fields = {"http_timeout_seconds"}
+
+        defaults = {f.name: f.default for f in fields(cls)}
+        kwargs: dict[str, object] = {"database_url": database_url}
+
+        for name in (
+            "poll_interval_seconds",
+            "retention_days",
+            "region_id",
+            "status_url",
+            "info_url",
+            "user_agent",
+            "http_timeout_seconds",
+            "max_retries",
+            "info_refresh_hours",
+            "stale_after_minutes",
+            "heartbeat_url",
+        ):
+            raw = get(name)
+            if raw is None:
+                kwargs[name] = defaults[name]
+                continue
+            if name in int_fields:
+                try:
+                    kwargs[name] = int(raw)
+                except ValueError:
+                    raise ConfigError(f"{name.upper()} must be an integer, got {raw!r}") from None
+            elif name in float_fields:
+                try:
+                    kwargs[name] = float(raw)
+                except ValueError:
+                    raise ConfigError(f"{name.upper()} must be a number, got {raw!r}") from None
+            else:
+                kwargs[name] = raw
+
+        poll_interval = kwargs["poll_interval_seconds"]
+        if poll_interval < FEED_TTL_SECONDS:
+            raise ConfigError(
+                f"POLL_INTERVAL_SECONDS must be at least {FEED_TTL_SECONDS} "
+                f"(the feed's ttl); got {poll_interval}"
+            )
+
+        return cls(**kwargs)  # type: ignore[arg-type]

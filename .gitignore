@@ -1,1 +1,11 @@
 .superpowers/
+.env
+data/
+*.parquet
+*.csv
+*.zip
+watchlist*.json
+.venv/
+__pycache__/
+backups/
+
