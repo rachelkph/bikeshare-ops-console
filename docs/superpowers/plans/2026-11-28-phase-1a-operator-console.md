@@ -74,11 +74,11 @@ CREATE TABLE render_acks (
 ```
 
 **API shapes** (JSON, `/api` prefix). Public station id is the feed's `station_id` string.
-- `GET /api/stations/live` → `{"polled_at": iso|null, "feed_last_updated": iso|null, "stations": [Station]}` where `Station = {station_id, name, lat, lon, capacity, bikes, ebikes, docks, is_installed, is_renting, is_returning, last_reported, state}`. Only stations whose `station_latest.polled_at` equals the newest ok poll.
+- `GET /api/stations/live` → `{"polled_at": iso|null, "feed_last_updated": iso|null, "stations": [Station], "stale_after_minutes": int}` where `Station = {station_id, name, lat, lon, capacity, bikes, ebikes, docks, is_installed, is_renting, is_returning, last_reported, state}`. Only stations whose `station_latest.polled_at` equals the newest ok poll.
 - `GET /api/stations/{station_id}/history?hours=6` → `{"station_id", "points": [{"t": iso, "bikes", "docks"}]}`; `hours` 1–6 (422 otherwise); first point is the value as of the window start; 404 unknown station.
 - `GET /api/exceptions?status=open` → `{"exceptions": [Alert]}`, `Alert = {id, station_id|null, name|null, kind, severity, opened_at, acknowledged_at, note, reason}`, sorted as above. `status` only accepts `open`.
 - `POST /api/exceptions/{id}/ack` body `{"note": str ≤ 500}` → the updated Alert; 404 unknown, 409 closed.
-- `WS /api/ws`: server sends `{"type":"poll", "polled_at", "feed_last_updated", "stations":[Station], "exceptions":[Alert]}` after each poll, and `{"type":"ack", "exception": Alert}` after an acknowledge. Client sends `{"type":"rendered", "polled_at"}` after applying a poll message.
+- `WS /api/ws`: server sends `{"type":"poll", "polled_at", "feed_last_updated", "stations":[Station], "stale_after_minutes", "exceptions":[Alert]}` after each poll, and `{"type":"ack", "exception": Alert}` after an acknowledge. Client sends `{"type":"rendered", "polled_at"}` after applying a poll message.
 - `reason` text (server-built): `empty` → "0 bikes for {m} min while renting"; `full` → "0 open docks for {m} min while returning"; `draining` → "lost {drop} bikes in {window} min"; `stale` → "no report for {m} min" (or "never reported"); `feed_stale` → "feed not updated for {m} min". `{m}` = whole minutes since the condition began.
 
 ---

@@ -165,7 +165,12 @@ def build_poll_message(
         alerts = open_alerts(
             conn, now=polled_at, drain_window_minutes=settings.drain_window_minutes
         )
-    return {"type": "poll", **live, "exceptions": [a.to_json() for a in alerts]}
+    return {
+        "type": "poll",
+        **live,
+        "stale_after_minutes": settings.stale_after_minutes,
+        "exceptions": [a.to_json() for a in alerts],
+    }
 
 
 def record_delivery(

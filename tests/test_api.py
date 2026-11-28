@@ -110,7 +110,9 @@ ALERT_KEYS = {
 def test_live_empty_database(client):
     r = client.get("/api/stations/live")
     assert r.status_code == 200
-    assert r.json() == {"polled_at": None, "feed_last_updated": None, "stations": []}
+    assert r.json() == {
+        "polled_at": None, "feed_last_updated": None, "stations": [], "stale_after_minutes": 15,
+    }
 
 
 def test_live_states(client, seeded):
@@ -119,6 +121,7 @@ def test_live_states(client, seeded):
     body = r.json()
     assert body["polled_at"] == seeded.isoformat()
     assert body["feed_last_updated"] == seeded.isoformat()
+    assert body["stale_after_minutes"] == 15
 
     by_id = {s["station_id"]: s for s in body["stations"]}
     assert set(by_id) == {"a", "b", "c"}

@@ -111,7 +111,9 @@ def create_app(
     @app.get("/api/stations/live")
     def stations_live() -> dict:
         with pool.connection() as conn:
-            return queries.live_stations(conn)
+            live = queries.live_stations(conn)
+        # The client warns "data not updating" once polled_at is older than this.
+        return {**live, "stale_after_minutes": settings.stale_after_minutes}
 
     @app.get("/api/stations/{station_id}/history")
     def station_history(station_id: str, hours: int = Query(6, ge=1, le=6)) -> dict:

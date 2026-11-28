@@ -115,6 +115,7 @@ def test_ws_receives_poll_message(db, settings, pool, live_client, status_payloa
         msg = recv_type(ws, "poll")
     assert msg["polled_at"] == T0.isoformat()
     assert {"polled_at", "feed_last_updated", "stations", "exceptions"} <= set(msg)
+    assert msg["stale_after_minutes"] == settings.stale_after_minutes
     assert {s["station_id"] for s in msg["stations"]} == {"s1", "s2", "s3"}
     assert isinstance(msg["exceptions"], list)
 
