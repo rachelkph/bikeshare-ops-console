@@ -300,7 +300,16 @@ async def listen_loop(
     listen = sql.SQL("LISTEN {}").format(sql.Identifier(POLL_CHANNEL))
     while not stop.is_set():
         try:
-            aconn = await connect(settings.database_url, autocommit=True)
+            # TCP keepalives so a silently dropped connection (NAT, failover)
+            # errors out and reconnects instead of waiting forever.
+            aconn = await connect(
+                settings.database_url,
+                autocommit=True,
+                keepalives=1,
+                keepalives_idle=30,
+                keepalives_interval=10,
+                keepalives_count=3,
+            )
             async with aconn:
                 await aconn.execute(listen)
                 logger.info("listening on %s", POLL_CHANNEL)

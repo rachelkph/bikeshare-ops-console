@@ -264,6 +264,9 @@ def test_listener_reconnects_after_connection_error(db, settings, pool):
     asyncio.run(scenario())
     assert len(attempts) == 2
     assert attempts[1].get("autocommit") is True
+    assert {k: attempts[1].get(k) for k in (
+        "keepalives", "keepalives_idle", "keepalives_interval", "keepalives_count"
+    )} == {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3}
 
 
 @pytest.mark.db
@@ -327,3 +330,13 @@ def test_build_poll_message_with_no_ok_poll(db, settings, pool):
     from opsconsole.api.live import build_poll_message
 
     assert build_poll_message(pool, settings, T0) is None
+
+
+# --- WebSocket hardening ----------------------------------------------------------
+
+
+def _app(settings, pool, **env):
+    from dataclasses import replace
+
+    return create_app(replace(settings, **env), pool=pool, start_listener=False)
+
