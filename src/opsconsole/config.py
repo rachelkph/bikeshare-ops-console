@@ -42,6 +42,7 @@ class Settings:
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     cors_origins: str = "http://localhost:5173"
+    ws_max_clients: int = 200
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
@@ -68,6 +69,7 @@ class Settings:
             "station_stale_minutes",
             "close_after_clear_minutes",
             "api_port",
+            "ws_max_clients",
         }
         float_fields = {"http_timeout_seconds"}
 
@@ -95,6 +97,7 @@ class Settings:
             "api_host",
             "api_port",
             "cors_origins",
+            "ws_max_clients",
         ):
             raw = get(name)
             if raw is None:
@@ -133,6 +136,7 @@ class Settings:
             "drain_window_minutes": 1,
             "station_stale_minutes": 1,
             "close_after_clear_minutes": 1,
+            "ws_max_clients": 1,
         }
         for name, minimum in minimums.items():
             value = kwargs[name]

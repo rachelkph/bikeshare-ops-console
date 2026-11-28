@@ -173,6 +173,10 @@ def create_app(
             await websocket.close(code=1008)
             return
         await websocket.accept()
+        # No await between this check and hub.add, so the cap can't be raced.
+        if len(hub.clients) >= settings.ws_max_clients:
+            await websocket.close(code=1013)  # try again later
+            return
         await hub.add(websocket)
         acked: set[datetime] = set()
         try:

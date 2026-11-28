@@ -120,3 +120,12 @@ def test_cors_origins_is_raw_string():
 def test_api_host_and_port_overrides():
     s = Settings.from_env({**BASE, "API_HOST": "0.0.0.0", "API_PORT": "9000"})
     assert s.api_host == "0.0.0.0" and s.api_port == 9000
+
+
+def test_ws_max_clients_default_and_minimum():
+    from opsconsole.config import ConfigError, Settings
+
+    assert Settings.from_env({"DATABASE_URL": "x"}).ws_max_clients == 200
+    assert Settings.from_env({"DATABASE_URL": "x", "WS_MAX_CLIENTS": "5"}).ws_max_clients == 5
+    with pytest.raises(ConfigError, match="WS_MAX_CLIENTS"):
+        Settings.from_env({"DATABASE_URL": "x", "WS_MAX_CLIENTS": "0"})

@@ -394,6 +394,23 @@ def test_ws_rejects_foreign_origin(settings, pool):
 
 
 @pytest.mark.db
+def test_ws_caps_concurrent_clients(settings, pool):
+    from starlette.websockets import WebSocketDisconnect
+
+    app = _app(settings, pool, ws_max_clients=1)
+    client = TestClient(app)
+    with client.websocket_connect("/api/ws") as first:
+        first.send_text("ping")
+        with pytest.raises(WebSocketDisconnect) as exc, client.websocket_connect("/api/ws") as second:
+            second.receive_text()
+        assert exc.value.code == 1013
+        assert len(app.state.hub.clients) == 1
+    # After the first leaves, a new client fits again.
+    with client.websocket_connect("/api/ws") as again:
+        again.send_text("ping")
+
+
+@pytest.mark.db
 def test_ws_closes_on_oversize_frame(settings, pool):
     from starlette.websockets import WebSocketDisconnect
 
