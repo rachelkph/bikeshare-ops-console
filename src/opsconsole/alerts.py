@@ -68,8 +68,32 @@ class AlertChanges:
     closed: int
 
 
-def reason_text(kind: str, *, minutes: int | None, drop: int | None, window: int) -> str:
-    """Operator-facing reason for an alert. ``minutes=None`` for stale means never reported."""
+def reason_text(
+    kind: str,
+    *,
+    minutes: int | None,
+    drop: int | None,
+    window: int,
+    clearing: bool = False,
+) -> str:
+    """Operator-facing reason for an alert. ``minutes=None`` for stale means never reported.
+
+    ``clearing`` (the condition is false and the clear timer is running)
+    appends " · clearing". For empty/full, ``minutes`` is then the frozen
+    length of the condition run that cleared; the other kinds have no
+    meaningful number once their condition is false, so they say so instead.
+    """
+    if clearing:
+        if kind in ("empty", "full"):
+            return f"{reason_text(kind, minutes=minutes, drop=None, window=window)} · clearing"
+        recovering = {
+            "draining": "bikes recovering",
+            "stale": "reporting again",
+            "feed_stale": "feed updating again",
+        }
+        if kind not in recovering:
+            raise ValueError(f"unknown alert kind {kind!r}")
+        return f"{recovering[kind]} · clearing"
     if kind == "empty":
         return f"0 bikes for {minutes} min while renting"
     if kind == "full":
@@ -260,11 +284,17 @@ _DEFAULT_DRAIN_WINDOW: int = next(
     f.default for f in fields(Settings) if f.name == "drain_window_minutes"
 )
 
+# ``cs.start`` is, for an empty/full alert that is clearing, when the
+# condition run that cleared at ``clear_since`` began: the first snapshot
+# after the last one (before clear_since) where the condition was false.
+# Snapshots are change-only and carry the flags, so a condition change
+# always writes one; station_conditions has already dropped the row.
 _ALERTS_SQL = """
 SELECT e.id, s.station_id, s.name, e.kind, e.severity, e.opened_at, e.acknowledged_at,
        e.note, c.since, l.last_reported, l.bikes, x.bikes,
        (SELECT p.feed_last_updated FROM polls p WHERE p.ok
-        ORDER BY p.polled_at DESC LIMIT 1)
+        ORDER BY p.polled_at DESC LIMIT 1),
+       e.clear_since, cs.start
 FROM exceptions e
 LEFT JOIN stations s ON s.id = e.station
 LEFT JOIN station_latest l ON l.station = e.station
@@ -273,6 +303,18 @@ LEFT JOIN LATERAL (SELECT z.bikes FROM station_snapshots z
                    WHERE e.kind = 'draining' AND z.station = e.station
                      AND z.polled_at <= %(then)s
                    ORDER BY z.polled_at DESC LIMIT 1) x ON true
+LEFT JOIN LATERAL (
+    SELECT min(z.polled_at) AS start FROM station_snapshots z
+    WHERE e.clear_since IS NOT NULL AND e.kind IN ('empty', 'full')
+      AND z.station = e.station AND z.polled_at < e.clear_since
+      AND z.polled_at > coalesce(
+          (SELECT max(y.polled_at) FROM station_snapshots y
+           WHERE y.station = e.station AND y.polled_at < e.clear_since
+             AND NOT (y.is_installed IS NOT FALSE AND CASE e.kind
+                      WHEN 'empty' THEN y.bikes = 0 AND coalesce(y.is_renting, false)
+                      ELSE y.docks = 0 AND coalesce(y.is_returning, false) END)),
+          '-infinity')
+) cs ON true
 WHERE e.closed_at IS NULL AND (%(id)s::bigint IS NULL OR e.id = %(id)s::bigint)
 ORDER BY e.severity DESC, e.opened_at ASC, e.id ASC
 """
@@ -292,10 +334,16 @@ def _select_alerts(
     for (
         id_, station_id, name, kind, severity, opened_at, acked_at, note,
         since, last_reported, bikes_now, bikes_then, feed_last_updated,
+        clear_since, run_start,
     ) in rows:
         minutes: int | None = None
         drop: int | None = None
-        if kind in ("empty", "full"):
+        clearing = clear_since is not None
+        if clearing:
+            # Frozen at the moment the condition cleared, not growing.
+            if kind in ("empty", "full"):
+                minutes = _minutes_since(run_start or opened_at, clear_since)
+        elif kind in ("empty", "full"):
             minutes = _minutes_since(since or opened_at, now)
         elif kind == "stale":
             minutes = None if last_reported is None else _minutes_since(last_reported, now)
@@ -306,7 +354,9 @@ def _select_alerts(
                 drop = max(0, bikes_then - bikes_now)
             else:
                 drop = 0
-        reason = reason_text(kind, minutes=minutes, drop=drop, window=window_minutes)
+        reason = reason_text(
+            kind, minutes=minutes, drop=drop, window=window_minutes, clearing=clearing
+        )
         alerts.append(
             Alert(id_, station_id, name, kind, severity, opened_at, acked_at, note, reason)
         )

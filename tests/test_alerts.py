@@ -212,8 +212,47 @@ def test_uninstalled_station_closes_its_alerts_immediately(db):
     assert open_alerts(db, now=T + m(15)) == []
 
 
+def test_empty_reason_freezes_while_clearing(db):
+    for k in (0, 5, 10):
+        poll(db, T + m(k), [st("a", bikes=0, last=T + m(k))])
+    [alert] = open_alerts(db, now=T + m(10))
+    assert alert.reason == "0 bikes for 10 min while renting"
+
+    poll(db, T + m(15), [st("a", bikes=2, last=T + m(15))])  # condition cleared at T+15
+    for now in (T + m(15), T + m(19)):
+        [alert] = open_alerts(db, now=now)
+        assert alert.reason == "0 bikes for 15 min while renting · clearing"
 
 
+def test_full_reason_freezes_while_clearing_after_a_reset(db):
+    # full T..T+10 (opens at T+10), clears at T+15, full again at T+20
+    # (a new condition run), clears again at T+30: frozen at 10 min.
+    for k, docks in ((0, 0), (5, 0), (10, 0), (15, 3), (20, 0), (25, 0), (30, 3)):
+        poll(db, T + m(k), [st("a", docks=docks, last=T + m(k))])
+    [alert] = open_alerts(db, now=T + m(33))
+    assert alert.reason == "0 open docks for 10 min while returning · clearing"
+
+
+def test_draining_reason_while_clearing(db):
+    poll(db, T - m(30), [st("a", bikes=8, last=T - m(30))])
+    poll(db, T, [st("a", bikes=3, last=T)])
+    [alert] = open_alerts(db, now=T)
+    assert alert.reason == "lost 5 bikes in 30 min"
+
+    poll(db, T + m(5), [st("a", bikes=8, last=T + m(5))])  # back up: clearing
+    [alert] = open_alerts(db, now=T + m(5))
+    assert alert.reason == "bikes recovering · clearing"
+
+
+def test_stale_and_feed_stale_reasons_while_clearing(db):
+    poll(db, T, [st("a", last=T - m(70))], feed=T - m(20))
+    assert {a.kind for a in open_alerts(db, now=T)} == {"stale", "feed_stale"}
+    poll(db, T + m(5), [st("a", last=T + m(5))], feed=T + m(5))
+    reasons = {a.kind: a.reason for a in open_alerts(db, now=T + m(5))}
+    assert reasons == {
+        "stale": "reporting again · clearing",
+        "feed_stale": "feed updating again · clearing",
+    }
 
 
 def test_draining_closes_via_clear_since(db):
@@ -261,3 +300,12 @@ def test_bikes_then_uses_value_holding_at_window_start(db):
     [alert] = open_alerts(db, now=T)
     assert (alert.kind, alert.reason) == ("draining", "lost 5 bikes in 30 min")
     assert [r[1:3] for r in all_exceptions(db)] == [("draining", T)]
+
+
+def test_reason_text_clearing():
+    assert reason_text("empty", minutes=15, drop=None, window=30, clearing=True) == (
+        "0 bikes for 15 min while renting · clearing"
+    )
+    assert reason_text("draining", minutes=None, drop=None, window=30, clearing=True) == (
+        "bikes recovering · clearing"
+    )
