@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Run one opsconsole CLI command by hand on the server, exactly the way the
+# systemd units run it: as the unprivileged `opsconsole` user, with
+# /etc/opsconsole.env loaded by systemd (so the env file stays root-only
+# and is never parsed by a shell), from /opt/opsconsole.
+#
+# Usage (as root, via sudo):
+#   sudo /usr/local/sbin/opsconsole-admin report
+#   sudo /usr/local/sbin/opsconsole-admin check-staleness; echo $?
+#
+# Installed root-owned to /usr/local/sbin by docs/deploy.md Step 5, rather
+# than run from /opt/opsconsole/deploy/ (which the opsconsole user can
+# write to), so the service account can't change what root executes.
+#
+# --wait --pipe: run in the foreground with your terminal's stdin/stdout/
+# stderr, and exit with the command's own exit code (0 ok, 1 stale / poll
+# failed, 2 config error, 3 database error). --collect: don't leave a failed
+# transient unit behind.
+set -euo pipefail
+
+exec systemd-run --quiet --wait --pipe --collect --uid=opsconsole \
+  -p EnvironmentFile=/etc/opsconsole.env \
+  -p WorkingDirectory=/opt/opsconsole \
+  /opt/opsconsole/.venv/bin/python -m opsconsole "$@"
