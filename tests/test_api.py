@@ -75,6 +75,13 @@ def seeded(db, settings):
         st("b", installed=False, last=T - h(7)),
         st("c", last=T - h(7)),
     ])
+    # Unchanged poll at T - 40m: an observed value at the start of the
+    # T - 10m poll's drain window, so a's 5 -> 0 drop counts as draining.
+    _poll(db, settings, T - m(40), [
+        st("a", bikes=5, last=T - m(40)),
+        st("b", installed=False, last=T - m(40)),
+        st("c", last=T - m(40)),
+    ])
     _poll(db, settings, T - m(10), [
         st("a", bikes=0, last=T - m(10)),
         st("b", installed=False, last=T - m(10)),

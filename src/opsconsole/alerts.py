@@ -8,7 +8,7 @@ plan fixes" in docs/superpowers/plans/2026-11-28-phase-1a-operator-console.md.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta
 
 import psycopg
@@ -97,13 +97,33 @@ WHERE l.polled_at = %(polled_at)s
 """
 
 
+def _observed_then(
+    conn: psycopg.Connection, then: datetime, poll_interval_seconds: int
+) -> bool:
+    """Whether an ok poll actually observed the fleet shortly before ``then``.
+
+    Snapshots are change-only, so the as-of value at ``then`` assumes the
+    last stored value held. After a polling gap that is a guess, and any
+    station that changed during the gap would look like it drained. Trust
+    the as-of value only if an ok poll landed in
+    ``[then - 2 * poll_interval, then]``.
+    """
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM polls WHERE ok AND polled_at BETWEEN %s AND %s)",
+        (then - timedelta(seconds=2 * poll_interval_seconds), then),
+    ).fetchone()
+    return bool(row[0])
+
+
 def _load_views(
-    conn: psycopg.Connection, polled_at: datetime, window: timedelta
+    conn: psycopg.Connection, polled_at: datetime, window: timedelta, poll_interval_seconds: int
 ) -> list[StationView]:
-    rows = conn.execute(
-        _VIEWS_SQL, {"polled_at": polled_at, "then": polled_at - window}
-    ).fetchall()
-    return [StationView(*row) for row in rows]
+    then = polled_at - window
+    rows = conn.execute(_VIEWS_SQL, {"polled_at": polled_at, "then": then}).fetchall()
+    views = [StationView(*row) for row in rows]
+    if not _observed_then(conn, then, poll_interval_seconds):
+        views = [replace(v, bikes_then=None) for v in views]
+    return views
 
 
 def _sync_conditions(
@@ -151,10 +171,14 @@ def evaluate_alerts(
     before the hold time is met again); once the condition is false the
     clear timer starts, and the alert closes when the condition has stayed
     false for ``close_after_clear_minutes``. Alerts of stations absent from
-    this poll close immediately.
+    this poll close immediately. Draining is not evaluated (bikes_then is
+    None for every station) unless an ok poll observed the fleet within
+    two poll intervals before the drain window's start.
     """
     s = settings
-    views = _load_views(conn, polled_at, timedelta(minutes=s.drain_window_minutes))
+    views = _load_views(
+        conn, polled_at, timedelta(minutes=s.drain_window_minutes), s.poll_interval_seconds
+    )
     present = {v.station for v in views}
 
     raw: set[tuple[int, str]] = set()

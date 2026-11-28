@@ -60,6 +60,13 @@ def test_draining_opens_immediately(db):
     assert all_exceptions(db) == [("a", "draining", T, None, None)]
 
 
+def test_no_draining_after_poll_gap(db):
+    # No ok poll near T-30: the stored 8 is days old, not an observed value.
+    poll(db, T - timedelta(days=3), [st("a", bikes=8, last=T - timedelta(days=3))])
+    poll(db, T, [st("a", bikes=3, last=T)])
+    assert [r[1] for r in all_exceptions(db)] == []
+
+
 def test_close_after_clear_with_reset(db):
     for k in (0, 5, 10):
         poll(db, T + m(k), [st("a", bikes=0, last=T + m(k))])
