@@ -36,17 +36,23 @@ README for what changes at higher load.
 - **Rows written per poll:** 67.6 average, out of 2,519 stations per poll
   (change-only storage: `change_ratio` 2.7%, i.e. ~97% fewer rows written
   than a naive full-snapshot-every-poll design).
-- **Poll-to-render latency** (server receives the feed response and issues
-  `NOTIFY` -> browser acknowledges after rendering; an upper bound, since it
-  includes the ack's return trip to the server): p50 149 ms, p95 186 ms,
-  max 188 ms (n = 35).
+- **Poll-to-render latency** (the API receives the poll's `NOTIFY`, which
+  the poller sends once per committed poll -> browser acknowledges after
+  rendering the pushed full state; an upper bound, since it includes the
+  ack's return trip to the server; it excludes the ~350 ms fetch and
+  ingest before the commit): p50 149 ms, p95 186 ms, max 188 ms (n = 35;
+  the 35 acks ranged 89-188 ms).
 - **Server notify -> broadcast sent:** p95 124 ms (server-side only, listener
   picks up `NOTIFY` and fans it out to connected WebSocket clients).
 - **Data freshness when shown** (`now - station.last_reported` at the
   moment a poll's data is rendered; this includes the station's own
   reporting delay, the GBFS feed's 60 s refresh cycle, and the poll
   interval): median of per-poll p50 154 s (~2.6 min), median of per-poll
-  p95 227 s (~3.8 min).
+  p95 227 s (~3.8 min). `opsconsole report` prints `freshness_p50_s` (the
+  same median of per-poll p50s) but its `freshness_p95_s` is the p95 of
+  the per-poll p95s, not their median, so it reads higher; the 227 s
+  figure is `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY
+  freshness_p95_s) FROM delivery_metrics`.
 
 ## Poll interval changes
 

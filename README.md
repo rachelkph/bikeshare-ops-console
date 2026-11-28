@@ -2,8 +2,8 @@
 
 A fleet-management-style console for a public docked bikeshare network. A
 Python poller ingests live station status from the public GBFS feed into
-PostgreSQL; the database `NOTIFY`s on every change; a FastAPI backend
-relays that over a WebSocket to a React/MapLibre console that shows
+PostgreSQL and sends one `NOTIFY` per committed poll; a FastAPI backend
+pushes the full live state over a WebSocket to a React/MapLibre console that shows
 operators which stations are empty, full, draining or offline, near
 real-time, on a map.
 
@@ -43,20 +43,22 @@ flowchart LR
 
     feed -->|poll every N s| poller
     poller -->|change-only insert| db
-    poller -->|NOTIFY on commit| notify
+    poller -->|one NOTIFY per poll, on commit| notify
     notify -->|LISTEN| api
     db -->|REST query| api
-    api -->|broadcast| ws
+    api -->|full state, once per poll| ws
     ws --> browser
     browser -->|initial load, ack| api
 ```
 
 The poller fetches `station_status` (and `station_information` once a
 day), diffs each station against its last-known state, and writes only
-the rows that changed (see "change-only storage" below). On commit it
-issues `NOTIFY` with the poll's id; the API's single listener process
-picks that up and queries the small set of changed rows, then broadcasts
-them to every connected WebSocket client. The browser also polls
+the rows that changed (see "change-only storage" below). Inside the poll's
+transaction it issues one `NOTIFY` carrying the poll's `polled_at`,
+delivered when the poll commits — once per poll, not once per change. The
+API's single listener process picks that up, queries the full live state
+(all ~2,519 stations, about 700 KB of JSON, plus the open alerts) and
+broadcasts it to every connected WebSocket client. The browser also polls
 `/api/stations/live` and `/api/exceptions` once on load (and on
 reconnect) so it has a consistent full state before the first push
 arrives.
@@ -148,17 +150,24 @@ are local-development numbers, not a production SLA.
 - Ingest: p50 354 ms, max 556 ms, for 2,519 stations per poll.
 - Change-only storage: 67.6 rows written per poll on average (change ratio
   2.7%) — roughly 97% fewer rows than writing a full snapshot every poll.
-- Poll-to-render (server receives the feed response to browser acknowledges
-  the render; an upper bound, including the ack's return trip): p50 149 ms,
-  p95 186 ms, max 188 ms.
+- Poll-to-render (the API receives the poll's `NOTIFY`, after the poller
+  commits, to the browser acknowledging the render; an upper bound,
+  including the ack's return trip; it excludes the ~350 ms fetch and ingest
+  before the commit): p50 149 ms, p95 186 ms, max 188 ms (35 acks, 89-188
+  ms).
 - Server notify-to-broadcast: p95 124 ms.
 - Data freshness shown to the operator (time since the station itself last
   reported, which includes the station's own reporting delay, the feed's
   60 s refresh, and the poll interval): median per-poll p50 154 s (~2.6
-  min), median per-poll p95 227 s (~3.8 min).
+  min), median per-poll p95 227 s (~3.8 min). Both are medians over the
+  polls' `delivery_metrics` rows. Note that `opsconsole report`'s
+  `freshness_p95_s` is a different statistic, the p95 of the per-poll p95s,
+  so it reads higher than 227 s; to reproduce the number here, run
+  `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY freshness_p95_s) FROM
+  delivery_metrics`.
 
 Together these mean an operator sees a station's state change "near
-real-time" — on the order of 150-200 ms after the server has the new data —
+real-time" — on the order of 150-200 ms after the poll has been stored —
 while the underlying data itself is, by the nature of the feed, a couple
 of minutes old.
 
@@ -169,9 +178,11 @@ Scaling to roughly 100x (a few hundred thousand stations/devices, or many
 operator clients) would break these simplifications first:
 
 - **Full-state broadcast per poll.** The API currently sends every
-  connected client the full set of changed rows each poll (simple, and
-  fine at ~2,500 stations). At 100x, broadcast diffs per client (track
-  what each client has already seen) instead of resending full rows.
+  connected client the full state each poll — all ~2,519 stations (about
+  700 KB of JSON) plus the open alerts — which is simple, and fine at
+  ~2,500 stations and a few clients. At 100x, broadcast diffs per client
+  (track what each client has already seen) instead of resending the full
+  state.
 - **One `LISTEN` process.** A single asyncio task in one API process holds
   the Postgres `LISTEN` connection and fans out in-process to WebSocket
   clients. That doesn't scale past one process. At 100x, move the fan-out
