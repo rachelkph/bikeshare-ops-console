@@ -9,14 +9,22 @@ duplicate ``station_id``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+
+import httpx
+
+from opsconsole.config import Settings
 
 # GBFS feeds occasionally report a station's last_reported timestamp as 0 or
 # some other epoch-adjacent value when the station has never actually
 # reported. Anything before this cutoff is treated as "not reported".
 LAST_REPORTED_CUTOFF = datetime(2020, 1, 1, tzinfo=UTC)
+
+logger = logging.getLogger(__name__)
 
 
 class FeedShapeError(ValueError):
@@ -212,3 +220,87 @@ def parse_info(payload: Mapping) -> FeedInfo:
         )
 
     return FeedInfo(last_updated=last_updated, stations=list(by_id.values()), skipped=skipped)
+
+
+class FetchError(Exception):
+    """Raised when a feed URL cannot be fetched and parsed as a JSON object."""
+
+
+def make_client(settings: Settings) -> httpx.Client:
+    """Build an httpx.Client configured with the poller's User-Agent and timeout."""
+    return httpx.Client(
+        headers={"User-Agent": settings.user_agent},
+        timeout=settings.http_timeout_seconds,
+    )
+
+
+def _is_retryable_status(status_code: int) -> bool:
+    return status_code == 429 or status_code >= 500
+
+
+def fetch_json(
+    client: httpx.Client,
+    url: str,
+    *,
+    max_retries: int,
+    backoff_base: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict:
+    """Fetch ``url`` and return its body parsed as a JSON object.
+
+    Retries on connection errors, timeouts, HTTP 429, and HTTP 5xx responses,
+    sleeping ``backoff_base * 2**attempt`` seconds between attempts (so 1, 2,
+    4 seconds for the default ``backoff_base`` of 1.0). Other 4xx responses
+    and invalid or non-object JSON bodies raise ``FetchError`` immediately,
+    without retrying. Total attempts made is ``max_retries + 1``.
+    """
+    last_exc: Exception | None = None
+    last_status: int | None = None
+
+    for attempt in range(max_retries + 1):
+        try:
+            response = client.get(url)
+        except httpx.TransportError as exc:
+            last_exc, last_status = exc, None
+        else:
+            if response.status_code == 200:
+                try:
+                    data = response.json()
+                except ValueError as exc:
+                    raise FetchError(f"invalid JSON from {url}: {exc}") from exc
+                if not isinstance(data, dict):
+                    raise FetchError(
+                        f"expected a JSON object from {url}, got {type(data).__name__}"
+                    )
+                return data
+
+            if not _is_retryable_status(response.status_code):
+                raise FetchError(f"{url} returned HTTP {response.status_code}")
+
+            last_exc, last_status = None, response.status_code
+
+        if attempt < max_retries:
+            sleep_seconds = backoff_base * 2**attempt
+            reason = (
+                f"HTTP {last_status}"
+                if last_status is not None
+                else f"{type(last_exc).__name__}: {last_exc}"
+            )
+            logger.warning(
+                "retry %d/%d for %s: %s; sleeping %.1fs",
+                attempt + 1,
+                max_retries,
+                url,
+                reason,
+                sleep_seconds,
+            )
+            sleep(sleep_seconds)
+
+    if last_status is not None:
+        raise FetchError(
+            f"giving up on {url} after {max_retries + 1} attempts; last status HTTP {last_status}"
+        )
+    raise FetchError(
+        f"giving up on {url} after {max_retries + 1} attempts; "
+        f"last error {type(last_exc).__name__}: {last_exc}"
+    ) from last_exc
