@@ -1,0 +1,94 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from conftest import st
+from psycopg.pq import TransactionStatus
+from psycopg.rows import namedtuple_row
+
+from opsconsole.config import Settings
+from opsconsole.db import PollRecord, ensure_stations, record_poll, write_poll
+from opsconsole.maintenance import purge_snapshots, rollup_hourly, run_maintenance
+
+pytestmark = pytest.mark.db
+
+H = datetime(2026, 11, 23, 13, 0, tzinfo=UTC)
+
+
+def poll_at(db, t, statuses):
+    """ensure_stations + write_poll + record_poll(ok=True) for one poll, uncommitted."""
+    ids, _ = ensure_stations(db, [(s.station_id, s.legacy_id) for s in statuses])
+    write_poll(db, t, statuses, ids)
+    record_poll(db, PollRecord(t, True))
+    return ids
+
+
+def hourly(db, station_id, hour):
+    """The station_hourly row for station_id at hour, or None."""
+    with db.cursor(row_factory=namedtuple_row) as cur:
+        cur.execute(
+            """
+            SELECT h.* FROM station_hourly h
+            JOIN stations s ON s.id = h.station
+            WHERE s.station_id = %s AND h.hour = %s
+            """,
+            (station_id, hour),
+        )
+        return cur.fetchone()
+
+
+def test_full_hour_empty(db):
+    for k in range(12):
+        poll_at(db, H + timedelta(minutes=5 * k), [st("a", bikes=0, renting=True)])
+    poll_at(db, H + timedelta(hours=1), [st("a", bikes=0, renting=True)])
+    rollup_hourly(db, start=H, end=H + timedelta(hours=1), interval_seconds=300)
+    row = hourly(db, "a", H)
+    assert row.minutes_empty == 60 and row.minutes_observed == 60 and row.min_bikes == 0
+
+
+def test_gap_reduces_minutes_observed(db):
+    for k in range(6):
+        poll_at(db, H + timedelta(minutes=5 * k), [st("a")])
+    poll_at(db, H + timedelta(minutes=90), [st("a")])
+    rollup_hourly(db, start=H, end=H + timedelta(hours=1), interval_seconds=300)
+    assert hourly(db, "a", H).minutes_observed == 35  # 5 x 300 s + one gap capped at 600 s
+
+
+def test_uninstalled_station_not_rolled_up(db):
+    poll_at(db, H, [st("a", installed=False)])
+    rollup_hourly(db, start=H, end=H + timedelta(hours=1), interval_seconds=300)
+    assert hourly(db, "a", H) is None
+
+
+def test_rollup_is_idempotent(db):
+    poll_at(db, H, [st("a")])
+    for _ in range(2):
+        rollup_hourly(db, start=H, end=H + timedelta(hours=1), interval_seconds=300)
+    assert db.execute("select count(*) from station_hourly").fetchone()[0] == 1
+
+
+def test_purge_keeps_newest_row_before_cutoff(db):
+    poll_at(db, H - timedelta(days=100), [st("a", bikes=1)])
+    poll_at(db, H - timedelta(days=95), [st("a", bikes=2)])
+    assert purge_snapshots(db, cutoff=H - timedelta(days=90)) == 1
+    assert db.execute("select bikes from station_snapshots").fetchall() == [(2,)]
+
+
+def test_run_maintenance_rolls_up_and_purges_then_commits(db):
+    settings = Settings.from_env({"DATABASE_URL": "unused"})  # retention_days=90 default
+    now = H + timedelta(hours=1, minutes=5)  # end truncates to H + 1h; H falls in [end-48h, end)
+
+    poll_at(db, H, [st("a")])
+    poll_at(db, H - timedelta(days=200), [st("b", bikes=1)])
+    poll_at(db, H - timedelta(days=195), [st("b", bikes=2)])
+
+    rolled_up, purged = run_maintenance(db, settings, now)
+    assert db.info.transaction_status == TransactionStatus.IDLE  # committed
+
+    # Both "a" (polled at H) and "b" (sampled at H via its own latest snapshot,
+    # since every known station is sampled at every in-range poll) get a row.
+    assert (rolled_up, purged) == (2, 1)
+    assert hourly(db, "a", H) is not None
+    assert db.execute(
+        "select bikes from station_snapshots s join stations t on t.id = s.station "
+        "where t.station_id = 'b'"
+    ).fetchall() == [(2,)]
