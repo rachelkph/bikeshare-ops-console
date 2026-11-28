@@ -134,7 +134,7 @@ def test_info_refresh_db_error_does_not_abort_poll(
     db, status_payload, info_payload, monkeypatch
 ):
     def boom(conn, infos):
-        raise psycopg.errors.NumericValueOutOfRange("bad value")
+        conn.execute("select 1/0")  # a real failing statement, to actually abort conn
 
     monkeypatch.setattr(poller.db, "upsert_station_info", boom)
 
