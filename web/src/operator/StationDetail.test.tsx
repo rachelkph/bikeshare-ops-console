@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import StationDetail from "./StationDetail";
 import { NOW, makeAlert, makeStation } from "../test/fixtures";
@@ -110,4 +110,32 @@ test("feed_stale alert (no station) shows reason and acknowledge, no chart", () 
   expect(screen.getByText("feed 20 min old")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Acknowledge" })).toBeInTheDocument();
   expect(getHistory).not.toHaveBeenCalled();
+});
+
+test("refetches history when a new poll lands while the station stays selected", async () => {
+  const props = { station, alert: makeAlert(), now: NOW };
+  const { rerender } = render(<StationDetail {...props} polledAt="2026-11-28T11:55:00.000Z" />);
+  expect(await screen.findByRole("img", { name: "Bikes over the last 6 hours: 8 → 0" })).toBeInTheDocument();
+  expect(getHistory).toHaveBeenCalledTimes(1);
+
+  getHistory.mockResolvedValueOnce({
+    station_id: "A1",
+    points: [
+      { t: "2026-11-28T06:00:00.000Z", bikes: 8, docks: 12 },
+      { t: "2026-11-28T12:00:00.000Z", bikes: 3, docks: 17 },
+    ],
+  });
+  rerender(<StationDetail {...props} polledAt="2026-11-28T12:00:00.000Z" />);
+  // The old chart stays up while the new history loads (no "loading…" flash).
+  expect(screen.queryByText("loading…")).toBeNull();
+  expect(
+    await screen.findByRole("img", { name: "Bikes over the last 6 hours: 8 → 3" }),
+  ).toBeInTheDocument();
+  expect(getHistory).toHaveBeenCalledTimes(2);
+
+  // Same poll again: no refetch.
+  await act(async () => {
+    rerender(<StationDetail {...props} polledAt="2026-11-28T12:00:00.000Z" />);
+  });
+  expect(getHistory).toHaveBeenCalledTimes(2);
 });

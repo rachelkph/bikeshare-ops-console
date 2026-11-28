@@ -11,9 +11,18 @@ interface Props {
   selectedAlertId: number | null;
   onSelect: (alert: Alert) => void;
   now: string;
+  /** The live poll time, passed through to the expanded detail's chart. */
+  polledAt?: string | null;
 }
 
-export default function AlertList({ alerts, stationsById, selectedAlertId, onSelect, now }: Props) {
+export default function AlertList({
+  alerts,
+  stationsById,
+  selectedAlertId,
+  onSelect,
+  now,
+  polledAt = null,
+}: Props) {
   // A map click can select a row that is scrolled out of view.
   useEffect(() => {
     if (selectedAlertId === null) return;
@@ -45,7 +54,13 @@ export default function AlertList({ alerts, stationsById, selectedAlertId, onSel
             </button>
             {expanded ? (
               <div id={detailId}>
-                <StationDetail station={station} alert={alert} now={now} showName={false} />
+                <StationDetail
+                  station={station}
+                  alert={alert}
+                  now={now}
+                  polledAt={polledAt}
+                  showName={false}
+                />
               </div>
             ) : null}
           </li>

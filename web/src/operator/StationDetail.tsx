@@ -1,7 +1,7 @@
 // Why a station needs help: reason, counts, data age, a 6 h chart, and
 // (when it has an open alert) a note box with Acknowledge.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getHistory, postAck, type Alert, type HistoryPoint, type Station } from "../api";
 import { ago } from "../format";
 import { ackErrorMessage } from "./model";
@@ -12,15 +12,26 @@ type HistoryState =
   | { status: "error" }
   | { status: "ready"; points: HistoryPoint[] };
 
-function useHistory(stationId: string | null): HistoryState | null {
+/**
+ * The station's 6 h history, refetched whenever `polledAt` (the live poll
+ * time) changes so the chart stays current while the station stays
+ * selected. A refetch for the same station keeps showing the old points
+ * until the new ones arrive.
+ */
+function useHistory(stationId: string | null, polledAt: string | null): HistoryState | null {
   const [history, setHistory] = useState<HistoryState | null>(null);
+  const shownFor = useRef<string | null>(null);
   useEffect(() => {
     if (stationId === null) {
+      shownFor.current = null;
       setHistory(null);
       return;
     }
     let cancelled = false;
-    setHistory({ status: "loading" });
+    if (shownFor.current !== stationId) {
+      shownFor.current = stationId;
+      setHistory({ status: "loading" });
+    }
     getHistory(stationId, 6).then(
       (h) => {
         if (!cancelled) setHistory({ status: "ready", points: h.points });
@@ -32,7 +43,7 @@ function useHistory(stationId: string | null): HistoryState | null {
     return () => {
       cancelled = true;
     };
-  }, [stationId]);
+  }, [stationId, polledAt]);
   return history;
 }
 
@@ -106,12 +117,20 @@ interface Props {
   station: Station | null;
   alert: Alert | null;
   now: string;
+  /** The live poll time: the chart runs up to it, and history refetches when it changes. */
+  polledAt?: string | null;
   /** Off inside an alert row, whose button already names the station. */
   showName?: boolean;
 }
 
-export default function StationDetail({ station, alert, now, showName = true }: Props) {
-  const history = useHistory(station?.station_id ?? null);
+export default function StationDetail({
+  station,
+  alert,
+  now,
+  polledAt = null,
+  showName = true,
+}: Props) {
+  const history = useHistory(station?.station_id ?? null, polledAt);
 
   return (
     <div className="station-detail">
@@ -135,7 +154,7 @@ export default function StationDetail({ station, alert, now, showName = true }: 
             ) : history.status === "error" ? (
               <p className="muted">Couldn't load history.</p>
             ) : (
-              <Sparkline points={history.points} capacity={station.capacity} />
+              <Sparkline points={history.points} capacity={station.capacity} now={polledAt} />
             )}
           </div>
         </>

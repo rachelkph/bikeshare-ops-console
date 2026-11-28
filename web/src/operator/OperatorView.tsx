@@ -152,7 +152,12 @@ export default function OperatorView() {
               >
                 ×
               </button>
-              <StationDetail station={cardStation} alert={cardAlert} now={now} />
+              <StationDetail
+                station={cardStation}
+                alert={cardAlert}
+                now={now}
+                polledAt={state.polledAt}
+              />
             </section>
           ) : null}
           <AlertList
@@ -161,6 +166,7 @@ export default function OperatorView() {
             selectedAlertId={selection.alertId}
             onSelect={selectAlert}
             now={now}
+            polledAt={state.polledAt}
           />
         </div>
       </div>

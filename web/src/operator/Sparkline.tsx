@@ -16,25 +16,32 @@ function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+const WINDOW_MS = 6 * 60 * 60 * 1000;
+
 /**
- * Step-line geometry: each value holds until the next reading, then steps.
- * x spans first..last reading time; y is 0..capacity (or 0..max reading
- * when capacity is unknown), inset by PAD so the stroke isn't clipped.
+ * Step-line geometry: each value holds until the next reading, then steps,
+ * and the last value is carried to `now`. x spans [now - 6 h, now] (so a
+ * change 54 min ago sits 54 min from the right edge, not at it); `now` is
+ * the live poll time, or the last reading's time when unknown. y is
+ * 0..capacity (or 0..max reading when capacity is unknown), inset by PAD
+ * so the stroke isn't clipped.
  */
 export function sparklineGeometry(
   points: HistoryPoint[],
   capacity: number | null,
   width: number,
   height: number,
+  now: string | null = null,
 ): SparklineGeometry | null {
   if (points.length === 0) {
     return null;
   }
   const yMax = capacity && capacity > 0 ? capacity : Math.max(1, ...points.map((p) => p.bikes));
   const times = points.map((p) => new Date(p.t).getTime());
-  const t0 = times[0];
-  const span = times[times.length - 1] - t0;
-  const x = (i: number) => (span === 0 ? width : round(((times[i] - t0) / span) * width));
+  const tEnd = Math.max(now === null ? times[times.length - 1] : new Date(now).getTime(), ...times);
+  const tStart = tEnd - WINDOW_MS;
+  const x = (i: number) =>
+    round((Math.min(Math.max(times[i] - tStart, 0), WINDOW_MS) / WINDOW_MS) * width);
   const y = (bikes: number) => {
     const clamped = Math.min(Math.max(bikes, 0), yMax);
     return round(PAD + (1 - clamped / yMax) * (height - 2 * PAD));
@@ -45,10 +52,10 @@ export function sparklineGeometry(
     line += ` H${x(i)} V${y(points[i].bikes)}`;
   }
   const last = points.length - 1;
-  const end = { x: x(last), y: y(points[last].bikes) };
-  if (points.length === 1) {
-    line = `M${end.x},${end.y}`;
+  if (x(last) < width) {
+    line += ` H${width}`; // the last value holds until now
   }
+  const end = { x: width, y: y(points[last].bikes) };
   const area = `${line} V${height} H${x(0)} Z`;
   return { line, area, end };
 }
@@ -56,10 +63,12 @@ export function sparklineGeometry(
 interface Props {
   points: HistoryPoint[];
   capacity: number | null;
+  /** The live poll time the chart runs up to. */
+  now?: string | null;
 }
 
-export default function Sparkline({ points, capacity }: Props) {
-  const geometry = sparklineGeometry(points, capacity, VIEW_W, VIEW_H);
+export default function Sparkline({ points, capacity, now = null }: Props) {
+  const geometry = sparklineGeometry(points, capacity, VIEW_W, VIEW_H, now);
   if (geometry === null) {
     return <p className="muted">No readings in the last 6 hours.</p>;
   }
