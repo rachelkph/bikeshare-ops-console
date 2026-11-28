@@ -9,3 +9,4 @@ watchlist*.json
 __pycache__/
 backups/
 
+.cache/
