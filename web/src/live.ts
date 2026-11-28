@@ -103,9 +103,11 @@ function wsUrl(): string {
  * On disconnect it reconnects with the `nextDelay` backoff, resetting the
  * attempt counter after a successful open. Because polls can be missed
  * while disconnected, every reconnect (not the first connect) re-fetches
- * REST. After each state update that sets `polledAt`, it tells the server
- * `{"type":"rendered","polled_at"}` so poll-to-render latency can be
- * measured.
+ * REST. After React commits a state built from a WebSocket `poll` message,
+ * it tells the server `{"type":"rendered","polled_at"}` (once per
+ * polled_at) so poll-to-render latency can be measured. REST loads and
+ * refetches never ack: they would record latencies for polls this client
+ * was never pushed.
  */
 export function useLive(): { state: LiveState; connected: boolean } {
   const [state, setState] = useState<LiveState>(initialLiveState);
@@ -115,6 +117,9 @@ export function useLive(): { state: LiveState; connected: boolean } {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const everConnectedRef = useRef(false);
   const stoppedRef = useRef(false);
+  // polled_at of the last WS poll message applied, and of the last one acked.
+  const wsPolledAtRef = useRef<string | null>(null);
+  const ackedRef = useRef<string | null>(null);
 
   const refetch = useCallback(async () => {
     const [live, alertsResp] = await Promise.all([getLive(), getAlerts()]);
@@ -153,6 +158,9 @@ export function useLive(): { state: LiveState; connected: boolean } {
         return;
       }
       const msg = JSON.parse(event.data as string) as PollMessage | AckMessage;
+      if (msg.type === "poll") {
+        wsPolledAtRef.current = msg.polled_at;
+      }
       setState((prev) => applyMessage(prev, msg));
     };
 
@@ -192,15 +200,19 @@ export function useLive(): { state: LiveState; connected: boolean } {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Runs after every commit of a new state (not just a new polledAt, so a
+  // WS poll equal to what REST already showed is still acked once).
   useEffect(() => {
-    if (state.polledAt === null) {
+    const polledAt = state.polledAt;
+    if (polledAt === null || polledAt !== wsPolledAtRef.current || polledAt === ackedRef.current) {
       return;
     }
     const ws = wsRef.current;
     if (ws !== null && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "rendered", polled_at: state.polledAt }));
+      ws.send(JSON.stringify({ type: "rendered", polled_at: polledAt }));
+      ackedRef.current = polledAt;
     }
-  }, [state.polledAt]);
+  }, [state]);
 
   return { state, connected };
 }
