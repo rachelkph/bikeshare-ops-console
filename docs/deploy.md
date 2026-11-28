@@ -231,21 +231,59 @@ configured yet" block you from shipping the rest:
 
 ## 11. Restoring a backup
 
-To restore the most recent local backup onto the running database:
+Restoring is destructive: it discards every row written after the dump was
+taken, including anything the poller writes while it keeps running. It is
+**not** a safe, non-destructive operation to run against a live database
+— treat any data newer than the dump as lost once you do this.
+
+To restore the most recent local backup onto the running database, first
+stop everything that writes to the database, so nothing races the restore:
 
 ```bash
-ls -t /var/backups/opsconsole/*.dump | head -1   # find the newest dump
+sudo systemctl stop opsconsole-poller.service
+sudo systemctl stop opsconsole-maintain.timer
+sudo systemctl stop opsconsole-staleness.timer
+sudo systemctl stop opsconsole-backup.timer
+```
+
+Find the newest dump, and restore it:
+
+```bash
+ls -t /var/backups/opsconsole/*.dump | head -1
 sudo bash -c 'set -a; source /etc/opsconsole.env; set +a; \
-    pg_restore --clean --if-exists --no-owner --dbname="$DATABASE_URL" \
+    pg_restore --clean --if-exists --single-transaction --no-owner \
+    --dbname="$DATABASE_URL" \
     /var/backups/opsconsole/opsconsole-YYYYMMDD-HHMMSS.dump'
 ```
 
-`--clean --if-exists` drops existing objects before recreating them, so
-this is safe to run against a database that already has (possibly stale)
-data in it. `--no-owner` avoids failures if the restoring role differs from
-whatever owned the objects when the dump was taken.
+`--clean --if-exists` drops existing objects before recreating them.
+`--single-transaction` wraps the entire restore in one transaction, so if
+anything fails partway through, Postgres rolls back the whole restore
+instead of leaving the database half-restored (without it, `pg_restore`
+carries on past most errors and can leave a partial result). `--no-owner`
+avoids failures if the restoring role differs from whatever owned the
+objects when the dump was taken.
 
-To restore onto a **fresh** VM (e.g. after losing the old one):
+Verify the restore before resuming normal service:
+
+```bash
+sudo bash -c 'set -a; source /etc/opsconsole.env; set +a; \
+    /opt/opsconsole/.venv/bin/python -m opsconsole report'
+```
+
+Check that `last_polled_at` in the output matches what you expect from the
+dump you just restored (not some older or, if something raced the restore,
+unexpectedly newer time). Then restart everything:
+
+```bash
+sudo systemctl start opsconsole-poller.service
+sudo systemctl start opsconsole-maintain.timer
+sudo systemctl start opsconsole-staleness.timer
+sudo systemctl start opsconsole-backup.timer
+```
+
+To restore onto a **fresh** VM (e.g. after losing the old one), there is
+nothing running yet, so the stop/start steps above don't apply:
 
 1. Repeat Steps 1-5 on the new VM (new instance, Postgres, `opsconsole` role
    and database, `opsconsole` system user, repo clone, `/etc/opsconsole.env`
@@ -253,11 +291,13 @@ To restore onto a **fresh** VM (e.g. after losing the old one):
    new one).
 2. Copy the most recent `.dump` file back onto the new VM, from wherever
    `BACKUP_UPLOAD_CMD` sent it.
-3. Run the `pg_restore` command above against that file.
+3. Run the `pg_restore` command from above against that file, then the
+   `report` command above to verify it.
 4. Run Step 6 (`migrate`) once more — it should print `up to date` if the
    dump already included every applied migration, or apply the handful it
    doesn't.
-5. Continue with Step 7 onward.
+5. Continue with Step 7 onward (this is what enables and starts the units
+   for the first time on this VM).
 
 ## 12. Updating
 
