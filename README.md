@@ -1,9 +1,11 @@
 # Bikeshare Ops Console
 
-A fleet-management-style console for a public docked bikeshare network: a poller
-ingests live station status into PostgreSQL, and (in later phases) an API and
-a three-tab web console expose live state, an operator exception queue, and
-historical/forecast views on top of it.
+A fleet-management-style console for a public docked bikeshare network. A
+Python poller ingests live station status from the public GBFS feed into
+PostgreSQL; the database `NOTIFY`s on every change; a FastAPI backend
+relays that over a WebSocket to a React/MapLibre console that shows
+operators which stations are empty, full, draining or offline, near
+real-time, on a map.
 
 Uses publicly available bikeshare data; not affiliated with or endorsed by Citi Bike or Lyft.
 
@@ -11,24 +13,107 @@ Uses publicly available bikeshare data; not affiliated with or endorsed by Citi 
 
 | Phase | Description | Status |
 | --- | --- | --- |
-| Phase 0 | Poller | in progress |
+| Phase 0 | Poller | done (running locally; server deploy in progress) |
 | Phase 0.5 | Historical backfill | not started |
-| Phase 1 | MVP console (API + frontend) | not started |
+| Phase 1A | Operator console (alerts, API, live push, Operator tab) | done |
+| Phase 1 (Rider tab) | Live map for riders | in progress |
+| Phase 1 (Planner tab) | Historical/planning view | not started |
 | Phase 1L | Public launch | not started |
 | Phase 2 | Availability forecast | not started |
 | Phase 2.5 | Rider forecasts and commute check | not started |
 | Phase 3 | Rebalancing suggestions | not started |
 | Stretch | gRPC streaming, LLM operator assistant | not started |
 
+"Done" means the code, tests and the measurements below exist for that
+phase; it does not mean the deployed server has run unattended for
+multiple weeks yet — see [docs/deploy.md](docs/deploy.md) for the state of
+the server deploy.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    feed["GBFS feed<br/>(gbfs.citibikenyc.com)"]
+    poller["Poller<br/>(opsconsole poll)"]
+    db[("PostgreSQL<br/>station_snapshots, exceptions")]
+    notify["LISTEN/NOTIFY"]
+    api["FastAPI<br/>REST + WebSocket"]
+    ws["WebSocket<br/>/api/ws"]
+    browser["React / MapLibre<br/>Operator tab"]
+
+    feed -->|poll every N s| poller
+    poller -->|change-only insert| db
+    poller -->|NOTIFY on commit| notify
+    notify -->|LISTEN| api
+    db -->|REST query| api
+    api -->|broadcast| ws
+    ws --> browser
+    browser -->|initial load, ack| api
+```
+
+The poller fetches `station_status` (and `station_information` once a
+day), diffs each station against its last-known state, and writes only
+the rows that changed (see "change-only storage" below). On commit it
+issues `NOTIFY` with the poll's id; the API's single listener process
+picks that up and queries the small set of changed rows, then broadcasts
+them to every connected WebSocket client. The browser also polls
+`/api/stations/live` and `/api/exceptions` once on load (and on
+reconnect) so it has a consistent full state before the first push
+arrives.
+
 ## Development setup
 
-Requires [uv](https://docs.astral.sh/uv/) and PostgreSQL 16.
+This sets up the project locally, for development. Tested on macOS with
+Homebrew. There is no authentication and no "demo mode" yet (both are
+planned for Phase 1L) — run this locally, not on a public network.
+
+Prerequisites:
+
+- [uv](https://docs.astral.sh/uv/) (Python package/venv manager)
+- PostgreSQL 16 (`brew install postgresql@16`)
+- Node 20+ (`brew install node`)
 
 ```bash
+# Clone and install Python deps
 uv sync
-cp .env.example .env   # fill in DATABASE_URL, etc.
-uv run pytest
-uv run ruff check .
+
+# Create the database and apply migrations
+createdb opsconsole
+cp .env.example .env   # fill in DATABASE_URL=postgresql:///opsconsole
+uv run python -m opsconsole migrate
+
+# Start the poller (runs forever; Ctrl-C to stop)
+uv run python -m opsconsole poll
+
+# In another terminal: start the API
+uv run python -m opsconsole api
+
+# In another terminal: start the web app
+cd web
+npm ci
+npm run dev
+```
+
+Open `http://localhost:5173/#/operator`. The console should show a count
+strip, a map of stations colored by state, and an exception queue that
+fills in as the poller runs.
+
+Useful one-off commands (see `uv run python -m opsconsole --help` for the
+full list):
+
+```bash
+uv run python -m opsconsole poll --once   # fetch and store a single poll, then exit
+uv run python -m opsconsole maintain      # roll up old snapshots, purge past RETENTION_DAYS
+uv run python -m opsconsole check-staleness  # exit 1 if the feed is stale (for cron/monitoring)
+uv run python -m opsconsole report        # print the measurements shown below
+```
+
+Run the tests:
+
+```bash
+uv run pytest             # Python; some tests need TEST_DATABASE_URL (createdb opsconsole_test)
+uv run ruff check .       # lint
+cd web && npx vitest run  # web
 ```
 
 ## Data sources and attribution
@@ -43,3 +128,61 @@ uv run ruff check .
 This project only builds a product on top of this public data; it does not
 republish it as a standalone dataset, and raw feed data is never committed to
 this repository (see `.gitignore`).
+
+## Measured latency (local, Phase 1A)
+
+Measured by running the poller, API and one browser tab on `#/operator`
+together for 35 minutes on a MacBook, with `POLL_INTERVAL_SECONDS=60` and a
+single browser client. Full numbers and conditions are in
+[docs/data-notes.md](docs/data-notes.md#phase-1-measurements-local); these
+are local-development numbers, not a production SLA.
+
+- 35 polls, 35 ok.
+- Ingest: p50 354 ms, max 556 ms, for 2,519 stations per poll.
+- Change-only storage: 67.6 rows written per poll on average (change ratio
+  2.7%) — roughly 97% fewer rows than writing a full snapshot every poll.
+- Poll-to-render (server receives the feed response to browser acknowledges
+  the render; an upper bound, including the ack's return trip): p50 149 ms,
+  p95 186 ms, max 188 ms.
+- Server notify-to-broadcast: p95 124 ms.
+- Data freshness shown to the operator (time since the station itself last
+  reported, which includes the station's own reporting delay, the feed's
+  60 s refresh, and the poll interval): median per-poll p50 154 s (~2.6
+  min), median per-poll p95 227 s (~3.8 min).
+
+Together these mean an operator sees a station's state change "near
+real-time" — on the order of 150-200 ms after the server has the new data —
+while the underlying data itself is, by the nature of the feed, a couple
+of minutes old.
+
+## Tradeoffs and what breaks at 100x
+
+This was built and measured at ~2,500 stations and one browser client.
+Scaling to roughly 100x (a few hundred thousand stations/devices, or many
+operator clients) would break these simplifications first:
+
+- **Full-state broadcast per poll.** The API currently sends every
+  connected client the full set of changed rows each poll (simple, and
+  fine at ~2,500 stations). At 100x, broadcast diffs per client (track
+  what each client has already seen) instead of resending full rows.
+- **One `LISTEN` process.** A single asyncio task in one API process holds
+  the Postgres `LISTEN` connection and fans out in-process to WebSocket
+  clients. That doesn't scale past one process. At 100x, move the fan-out
+  to a pub/sub layer (e.g. Redis) so multiple API instances can each
+  `SUBSCRIBE` and serve their own clients.
+- **Single Postgres instance, unpartitioned snapshots.** `station_snapshots`
+  grows by data volume, not device count, and is already capped by
+  change-only storage and `RETENTION_DAYS`; at 100x the data rate, this
+  table should be time-partitioned (or moved to a time-series extension
+  like TimescaleDB) so maintenance and queries stay bounded by recent
+  partitions instead of scanning the whole table.
+- **One WebSocket per browser.** Fine for a handful of operator clients.
+  At 100x read-only clients (e.g. a public rider-facing map), a plain
+  WebSocket-per-client doesn't scale on connection count alone; read-only
+  clients could instead use Server-Sent Events behind a load balancer, or
+  poll a CDN-cached snapshot that's invalidated on change.
+- **Alerts evaluated inside the poll transaction.** Alert rules run
+  synchronously as part of every poll, which is fine at this size (the
+  whole poll is sub-second). At 100x stations, move alert evaluation to a
+  separate worker that consumes poll results asynchronously, so a slow or
+  buggy rule can't delay ingestion.

@@ -13,7 +13,40 @@
 
 ## Day-one measurements
 
-(Fill in from the 24-hour soak checks in docs/deploy.md, Step 10.)
+(Fill in from the 24-hour soak checks in docs/deploy.md, Step 10. These are
+the deployed-server numbers, over a full day of real traffic; see "Phase 1
+measurements (local)" below for the local, short-run numbers gathered
+during Phase 1A development.)
+
+## Phase 1 measurements (local)
+
+Measured 2026-11-28, 11:58-12:33 UTC (35 minutes), by running the poller,
+API and one browser tab on `#/operator` together and then reading
+`python -m opsconsole report`.
+
+Conditions: MacBook (not the deploy VM), `POLL_INTERVAL_SECONDS=60`, a
+single browser client connected over the WebSocket. These numbers describe
+near real-time delivery under these local conditions, not the deployed
+server under real traffic — see "Tradeoffs and what breaks at 100x" in the
+README for what changes at higher load.
+
+- **Polls:** 35 total, 35 ok (0 failed).
+- **Ingest duration:** p50 354 ms, max 556 ms, fetching and storing 2,519
+  stations per poll.
+- **Rows written per poll:** 67.6 average, out of 2,519 stations per poll
+  (change-only storage: `change_ratio` 2.7%, i.e. ~97% fewer rows written
+  than a naive full-snapshot-every-poll design).
+- **Poll-to-render latency** (server receives the feed response and issues
+  `NOTIFY` -> browser acknowledges after rendering; an upper bound, since it
+  includes the ack's return trip to the server): p50 149 ms, p95 186 ms,
+  max 188 ms (n = 35).
+- **Server notify -> broadcast sent:** p95 124 ms (server-side only, listener
+  picks up `NOTIFY` and fans it out to connected WebSocket clients).
+- **Data freshness when shown** (`now - station.last_reported` at the
+  moment a poll's data is rendered; this includes the station's own
+  reporting delay, the GBFS feed's 60 s refresh cycle, and the poll
+  interval): median of per-poll p50 154 s (~2.6 min), median of per-poll
+  p95 227 s (~3.8 min).
 
 ## Poll interval changes
 
