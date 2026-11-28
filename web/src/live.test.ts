@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { applyMessage, nextDelay, type LiveState } from "./live";
+import { applyMessage, mergeSnapshot, nextDelay, type LiveState } from "./live";
 import type { Alert, AckMessage, PollMessage, Station } from "./api";
 
 function initialState(): LiveState {
@@ -87,5 +87,67 @@ describe("nextDelay", () => {
     expect([0, 1, 2, 3, 4, 5, 6].map(nextDelay)).toEqual([
       1000, 2000, 4000, 8000, 16000, 30000, 30000,
     ]);
+  });
+});
+
+describe("mergeSnapshot", () => {
+  const liveBody = {
+    polled_at: "2026-11-28T12:00:00.000Z",
+    feed_last_updated: "2026-11-28T11:58:00.000Z",
+    stations: [station],
+  };
+
+  test("a snapshot older than or equal to the current polledAt is ignored", () => {
+    const prev: LiveState = {
+      polledAt: "2026-11-28T12:00:00.000Z",
+      feedLastUpdated: "2026-11-28T11:58:00.000Z",
+      stations: [],
+      alerts: [],
+      loaded: true,
+    };
+    const older = { ...liveBody, polled_at: "2026-11-28T11:59:00.000Z" };
+
+    expect(mergeSnapshot(prev, older, [alert])).toBe(prev);
+    expect(mergeSnapshot(prev, liveBody, [alert])).toBe(prev); // equal timestamp too
+  });
+
+  test("a snapshot newer than the current polledAt is accepted", () => {
+    const prev: LiveState = {
+      polledAt: "2026-11-28T11:00:00.000Z",
+      feedLastUpdated: "2026-11-28T10:58:00.000Z",
+      stations: [],
+      alerts: [],
+      loaded: true,
+    };
+
+    expect(mergeSnapshot(prev, liveBody, [alert])).toEqual({
+      polledAt: "2026-11-28T12:00:00.000Z",
+      feedLastUpdated: "2026-11-28T11:58:00.000Z",
+      stations: [station],
+      alerts: [alert],
+      loaded: true,
+    });
+  });
+
+  test("a null prev.polledAt (nothing loaded yet) always accepts", () => {
+    const prev = initialState();
+
+    expect(mergeSnapshot(prev, liveBody, [alert])).toEqual({
+      polledAt: "2026-11-28T12:00:00.000Z",
+      feedLastUpdated: "2026-11-28T11:58:00.000Z",
+      stations: [station],
+      alerts: [alert],
+      loaded: true,
+    });
+
+    // Even an empty-database snapshot (polled_at null) is accepted when prev is null.
+    const empty = { polled_at: null, feed_last_updated: null, stations: [] };
+    expect(mergeSnapshot(prev, empty, [])).toEqual({
+      polledAt: null,
+      feedLastUpdated: null,
+      stations: [],
+      alerts: [],
+      loaded: true,
+    });
   });
 });

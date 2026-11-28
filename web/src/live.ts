@@ -55,6 +55,37 @@ export function nextDelay(attempt: number): number {
   return Math.min(2 ** attempt * 1000, 30_000);
 }
 
+/**
+ * Folds a REST `getLive()` + `getAlerts()` response into `prev`, but only
+ * when it is newer than what's already there. A WebSocket `poll` message
+ * can land while a `refetch()` is still in flight; without this check the
+ * REST response that arrives afterward would stomp newer WS-delivered data
+ * with older data. Equal timestamps count as "not newer" (a no-op). `prev`
+ * with no poll yet (`polledAt === null`) always accepts, including an
+ * empty-database response (`live.polled_at === null`).
+ */
+export function mergeSnapshot(
+  prev: LiveState,
+  live: { polled_at: string | null; feed_last_updated: string | null; stations: Station[] },
+  alerts: Alert[],
+): LiveState {
+  if (prev.polledAt !== null) {
+    if (live.polled_at === null) {
+      return prev;
+    }
+    if (new Date(live.polled_at).getTime() <= new Date(prev.polledAt).getTime()) {
+      return prev;
+    }
+  }
+  return {
+    polledAt: live.polled_at,
+    feedLastUpdated: live.feed_last_updated,
+    stations: live.stations,
+    alerts,
+    loaded: true,
+  };
+}
+
 function wsUrl(): string {
   const base = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
   if (base) {
@@ -87,13 +118,7 @@ export function useLive(): { state: LiveState; connected: boolean } {
 
   const refetch = useCallback(async () => {
     const [live, alertsResp] = await Promise.all([getLive(), getAlerts()]);
-    setState({
-      polledAt: live.polled_at,
-      feedLastUpdated: live.feed_last_updated,
-      stations: live.stations,
-      alerts: alertsResp.exceptions,
-      loaded: true,
-    });
+    setState((prev) => mergeSnapshot(prev, live, alertsResp.exceptions));
   }, []);
 
   const connect = useCallback(() => {
@@ -103,7 +128,17 @@ export function useLive(): { state: LiveState; connected: boolean } {
     const ws = new WebSocket(wsUrl());
     wsRef.current = ws;
 
+    // Each handler is tied to this socket's own identity (`wsRef.current
+    // !== ws`), not just the shared `stoppedRef`. Under <StrictMode>,
+    // React mounts this effect, cleans it up, then mounts it again on the
+    // same refs; if the first (stale) socket's `onclose` arrives after the
+    // remount already opened a new one, `stoppedRef` alone can't tell them
+    // apart — it would flip `connected` back to false and schedule a
+    // needless third socket even though the new one is live.
     ws.onopen = () => {
+      if (wsRef.current !== ws) {
+        return;
+      }
       attemptRef.current = 0;
       setConnected(true);
       if (everConnectedRef.current) {
@@ -114,11 +149,17 @@ export function useLive(): { state: LiveState; connected: boolean } {
     };
 
     ws.onmessage = (event) => {
+      if (wsRef.current !== ws) {
+        return;
+      }
       const msg = JSON.parse(event.data as string) as PollMessage | AckMessage;
       setState((prev) => applyMessage(prev, msg));
     };
 
     ws.onclose = () => {
+      if (wsRef.current !== ws) {
+        return;
+      }
       setConnected(false);
       if (stoppedRef.current) {
         return;
@@ -129,6 +170,9 @@ export function useLive(): { state: LiveState; connected: boolean } {
     };
 
     ws.onerror = () => {
+      if (wsRef.current !== ws) {
+        return;
+      }
       ws.close();
     };
   }, [refetch]);
