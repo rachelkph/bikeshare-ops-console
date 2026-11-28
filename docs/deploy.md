@@ -2,11 +2,111 @@
 
 This runs the Phase 0 poller (and its maintenance, staleness-check and
 backup jobs) unattended on a small Ubuntu 24.04 VM, under systemd. Follow
-the steps in order; each one assumes the ones before it are done.
+the steps in order; each one assumes the ones before it are done. Every
+command block is meant to be pasted as-is.
 
 Everything runs as a dedicated, unprivileged `opsconsole` user, from
 `/opt/opsconsole`, reading secrets from `/etc/opsconsole.env` (mode `600`,
 owned by `root`). The repo's unit files live in `deploy/`.
+
+Some of this has not been run end to end on a real VM yet (marked
+**UNVERIFIED** where it matters). If a command doesn't behave as described,
+stop and fix the doc before carrying on.
+
+## 0. On your Mac: publish the repo to GitHub
+
+The server clones the code from GitHub, so it has to be there first. The
+code currently lives only on your Mac, on the `phase-0-poller` branch, and
+the existing commits carry your Mac's hostname-based email address
+(`rachelpham@Mac-….lan`). Since the repo will be public, switch to GitHub's
+private "noreply" address and rewrite the existing commits to use it
+**before** the first push (once pushed, history is public for good).
+
+**0a. Get your noreply address.** On github.com: your avatar → Settings →
+Emails. Tick **Keep my email address private** (and, recommended, **Block
+command line pushes that expose my email**). That page then shows your
+noreply address, of the form `12345678+rachelkph@users.noreply.github.com`.
+Copy it.
+
+**0b. Set your git identity.** In Terminal:
+
+```bash
+cd ~/bikeshare-ops-console
+git status
+git config --global user.name "Rachel Pham"
+```
+
+`git status` should say `nothing to commit, working tree clean`; if it
+doesn't, commit or stash first.
+
+Paste this next line on its own, then paste your noreply address at the
+prompt and press Enter:
+
+```bash
+printf 'Paste your GitHub noreply address, then press Enter: '; read -r gh_email
+```
+
+Then:
+
+```bash
+case "$gh_email" in *@users.noreply.github.com) git config --global user.email "$gh_email" && echo "user.email set" ;; *) echo "Not a noreply address - nothing changed. Re-run the previous block." ;; esac
+git config --global user.email
+```
+
+The last line must print your noreply address.
+
+**0c. Merge the branch into `main` and rewrite every commit's author.**
+`main` currently holds only the first commit, which is also where
+`phase-0-poller` starts, so the merge is a plain fast-forward. The rewrite
+then re-creates every commit on `main` with your new identity (contents
+and messages unchanged; author dates become "now"). A backup branch keeps
+the old history until you're happy:
+
+```bash
+cd ~/bikeshare-ops-console
+git switch main
+git merge --ff-only phase-0-poller
+git branch pre-rewrite-backup
+git rebase --root --exec 'git commit --amend --no-edit --reset-author'
+```
+
+Check it worked:
+
+```bash
+git log --format='%an <%ae> | %cn <%ce>' | sort | uniq -c
+git diff pre-rewrite-backup main --stat
+```
+
+The first command must print exactly **one** line, with your noreply
+address in both places. The second must print **nothing** (the files are
+identical; only authorship changed). Then point the old branch name at the
+rewritten history so it doesn't hold the old addresses:
+
+```bash
+git branch -f phase-0-poller main
+```
+
+(Once the push below has succeeded you can delete the backup with
+`git branch -D pre-rewrite-backup`. It is never pushed.)
+
+**0d. Create the GitHub repo.** On github.com → **New repository**: owner
+`rachelkph`, name `bikeshare-ops-console`, **Public**. Leave "Add a
+README", ".gitignore" and "license" all **off** — the repo must be empty so
+the first push is clean.
+
+**0e. Push.**
+
+```bash
+cd ~/bikeshare-ops-console
+git remote add origin https://github.com/rachelkph/bikeshare-ops-console.git
+git push -u origin main
+```
+
+If git asks for a password, GitHub does not accept your account password
+here: use a personal access token (GitHub → Settings → Developer settings
+→ Personal access tokens), or install the GitHub CLI and run
+`gh auth login` first. If the push is rejected with "push declined due to
+email privacy restrictions", step 0c didn't take — rerun its checks.
 
 ## 1. Create the VM
 
@@ -18,15 +118,19 @@ signup**, because they change and vary by account/region:
 - whether ARM (Ampere) capacity is available in your chosen region (it is
   often the only free shape with enough RAM, and regions can be out of
   capacity for new signups).
-- the provider's idle-instance reclamation policy. A low-CPU poller sitting
-  mostly idle may look "idle" to that policy. Before relying on the
-  instance staying up, find out specifically what counts as activity for
-  reclamation purposes (e.g. minimum CPU utilization, network traffic) and
-  make sure the poller's normal behavior clears that bar — this is why
-  Step 9's nightly backup exists: an instance you lose to reclamation
-  should not cost you the history.
+- the provider's idle-instance reclamation policy. Find out specifically
+  what counts as "idle" (e.g. CPU, network and memory utilization over
+  some number of days). Don't count on the poller keeping the VM busy
+  enough: it sleeps almost all the time, so it is unlikely to clear a
+  utilization bar on its own. The real protections are (a) the off-server
+  backup (Step 7's nightly backup plus the upload tool from Step 11), so
+  losing the VM doesn't cost you the history, and (b) an account or plan
+  type that is exempt from reclamation, if your provider offers one (e.g.
+  upgrading to a paid account that still uses only free resources) —
+  check at signup.
 
 Once the VM exists, SSH in and keep the rest of this doc as your checklist.
+The commands below assume the default `ubuntu` login user.
 
 ## 2. Install PostgreSQL and uv
 
@@ -36,30 +140,52 @@ sudo apt install -y postgresql-16 git curl
 ```
 
 Ubuntu 24.04's own repos ship PostgreSQL 16, so no extra apt repository is
-needed. `postgresql-16` pulls in `pg_dump`/`pg_restore` too (used in Steps 9
-and 11).
+needed. `postgresql-16` pulls in `pg_dump`/`pg_restore` too (used in Steps
+7 and 12).
 
-Install [uv](https://docs.astral.sh/uv/) system-wide (not per-user), so any
-user — including the unprivileged `opsconsole` account created next — can
-run it:
+Install [uv](https://docs.astral.sh/uv/) system-wide (not per-user), into
+`/usr/local/bin`, so any user — including the unprivileged `opsconsole`
+account created next — can run it. The installer runs under `sudo`
+because `/usr/local/bin` is owned by root:
 
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
-uv --version   # sanity check; should now be on PATH for every user
+curl -LsSf https://astral.sh/uv/install.sh | sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+uv --version
 ```
+
+`uv --version` should print a version number.
 
 ## 3. Create the database and the `opsconsole` role
 
+First generate a password and keep it somewhere safe (a password manager);
+you'll need it twice — once in this step and once in Step 5:
+
 ```bash
-sudo -u postgres psql -c "CREATE ROLE opsconsole WITH LOGIN PASSWORD 'CHANGE_ME';"
-sudo -u postgres psql -c "CREATE DATABASE opsconsole OWNER opsconsole;"
+openssl rand -hex 24
 ```
 
-Replace `CHANGE_ME` with a real generated password (e.g. `openssl rand -hex
-24`) — you'll put it in `/etc/opsconsole.env` in Step 5. A stock Ubuntu
-install already allows password (`scram-sha-256`) auth over TCP to
-`127.0.0.1`/`::1` (see `pg_hba.conf`), which is what `DATABASE_URL`s using
-`localhost` use, so no `pg_hba.conf` edits are needed.
+(Hex is deliberate: it contains no characters that need escaping inside a
+`postgresql://` URL.)
+
+Create the role. This prompts twice for the password — paste the one you
+just generated. Paste this command **on its own** (anything pasted after it
+would be read as the password):
+
+```bash
+sudo -u postgres createuser --pwprompt opsconsole
+```
+
+Then create the database, owned by that role:
+
+```bash
+sudo -u postgres createdb -O opsconsole opsconsole
+```
+
+The password never appears on a command line (so it isn't in your shell
+history or the process list). A stock Ubuntu install already allows
+password (`scram-sha-256`) auth over TCP to `127.0.0.1`/`::1` (see
+`pg_hba.conf`), which is what a `DATABASE_URL` using `localhost` uses, so
+no `pg_hba.conf` edits are needed.
 
 ## 4. Create the `opsconsole` system user and clone the repo
 
@@ -68,17 +194,24 @@ sudo mkdir -p /opt/opsconsole
 sudo useradd --system --no-create-home --home-dir /opt/opsconsole \
     --shell /usr/sbin/nologin opsconsole
 sudo chown opsconsole:opsconsole /opt/opsconsole
+```
 
-sudo -u opsconsole git clone https://github.com/rachelkph/bikeshare-ops-console.git /opt/opsconsole
+Clone `main` into that (empty) directory and build the virtualenv. The
+`cd` matters: `sudo -u opsconsole` keeps your current directory, and the
+`opsconsole` user can't read your home directory, which can make git and
+uv fail.
+
+```bash
 cd /opt/opsconsole
+sudo -u opsconsole git clone --branch main https://github.com/rachelkph/bikeshare-ops-console.git /opt/opsconsole
 sudo -u opsconsole uv sync --frozen
 ```
 
-`uv sync --frozen` creates `/opt/opsconsole/.venv`, matching the `ExecStart`
-path in the unit files — don't move or rename this directory without
-updating `deploy/*.service` to match.
+`uv sync --frozen` creates `/opt/opsconsole/.venv` (using Ubuntu's own
+Python 3.12), matching the `ExecStart` path in the unit files — don't move
+or rename this directory without updating `deploy/*.service` to match.
 
-## 5. Write `/etc/opsconsole.env`
+## 5. Write `/etc/opsconsole.env` and install the admin helper
 
 ```bash
 sudo install -m 600 -o root -g root \
@@ -86,43 +219,74 @@ sudo install -m 600 -o root -g root \
 sudo nano /etc/opsconsole.env
 ```
 
-Fill in the real `DATABASE_URL` (with the password from Step 3) and review
-the other values — `deploy/opsconsole.env.example` documents each one
-inline, including the two you still need to decide (`HEARTBEAT_URL`,
-`BACKUP_UPLOAD_CMD`; see "Decisions you still need to make" below).
-
-Double-check the permissions:
+On the `DATABASE_URL` line, replace `CHANGE_ME` with the password from
+Step 3, and review the other values — `deploy/opsconsole.env.example`
+documents each one inline, including the two you still need to decide
+(`HEARTBEAT_URL`, `BACKUP_UPLOAD_CMD`; see Step 11). Save with Ctrl-O,
+Enter, then exit with Ctrl-X. Check the placeholder is gone and the
+permissions are right:
 
 ```bash
-stat -c '%a %U:%G' /etc/opsconsole.env   # expect: 600 root:root
+sudo grep -q CHANGE_ME /etc/opsconsole.env && echo "STILL CONTAINS CHANGE_ME - edit it again" || echo "ok: placeholder replaced"
+sudo stat -c '%a %U:%G' /etc/opsconsole.env
 ```
+
+Expect `ok: placeholder replaced` and `600 root:root`.
 
 systemd's `EnvironmentFile=` reads this file as root before starting each
 service as the unprivileged `opsconsole` user, so `opsconsole` itself never
-needs (and does not have) read access to it. For the one-off admin commands
-below (`migrate`, `maintain`, `report`, `check-staleness` run by hand), run
-them as root while sourcing the file, e.g.:
+needs (and does not have) read access to it.
+
+To run the CLI by hand (`migrate`, `poll --once`, `report`,
+`check-staleness`, `maintain`) the same way the services do, the repo ships
+a small helper, `deploy/opsconsole-admin`. It uses `systemd-run` to run one
+command as `opsconsole`, with `/etc/opsconsole.env` loaded by systemd and
+your terminal attached. Install a root-owned copy (root runs it via
+`sudo`, so it must not be a file the `opsconsole` user could edit):
 
 ```bash
-sudo bash -c 'set -a; source /etc/opsconsole.env; set +a; \
-    /opt/opsconsole/.venv/bin/python -m opsconsole report'
+sudo install -m 755 -o root -g root /opt/opsconsole/deploy/opsconsole-admin /usr/local/sbin/opsconsole-admin
+sudo /usr/local/sbin/opsconsole-admin --help
 ```
 
-The rest of this doc calls that pattern `run-as-admin <command>` for
-brevity.
+`--help` should print the CLI's usage text. From here on, every by-hand
+command looks like `sudo /usr/local/sbin/opsconsole-admin <command>`.
 
-## 6. Run migrations
+**Exit codes.** Each command's exit code is the helper's exit code. To see
+it, run `echo $?` straight after the command:
+
+| exit code | meaning |
+|---|---|
+| `0` | success (for `check-staleness`: the collection is fresh) |
+| `1` | `check-staleness` found the collection stale, or `poll --once` failed |
+| `2` | configuration error: a missing or invalid setting in `/etc/opsconsole.env` (the message names it) |
+| `3` | database error: can't connect (bad `DATABASE_URL`/password, Postgres down) or a query failed |
+
+## 6. Run migrations and one test poll
 
 ```bash
-sudo bash -c 'set -a; source /etc/opsconsole.env; set +a; \
-    cd /opt/opsconsole; /opt/opsconsole/.venv/bin/python -m opsconsole migrate'
+sudo /usr/local/sbin/opsconsole-admin migrate
+echo $?
 ```
 
-Expect one or more migration filenames printed (or `up to date` on a rerun).
-Exit code `3` here means a database problem (bad `DATABASE_URL`, Postgres
-not reachable) — recheck Steps 3 and 5 before going further.
+Expect one or more migration filenames printed (or `up to date` on a
+rerun), then `0`. Exit code `3` means a database problem (wrong password
+in `DATABASE_URL`, Postgres not reachable) — recheck Steps 3 and 5 before
+going further.
 
-## 7. Install and enable the systemd units
+Then do a single poll end to end (feed → database), before turning on the
+always-on poller:
+
+```bash
+sudo /usr/local/sbin/opsconsole-admin poll --once
+echo $?
+```
+
+It logs one `poll ok: stations_seen=… rows_inserted=…` line and exits `0`.
+Exit `1` means the poll failed; the log line above it says why (network,
+feed, or database).
+
+## 7. Install and enable the systemd units (including nightly backups)
 
 ```bash
 sudo cp /opt/opsconsole/deploy/opsconsole-*.service \
@@ -158,56 +322,180 @@ systemctl status opsconsole-poller.service
 systemctl list-timers 'opsconsole-*'
 ```
 
+Take one backup now rather than waiting for the night, and check it
+landed:
+
+```bash
+sudo systemctl start opsconsole-backup.service
+sudo ls -l /var/backups/opsconsole
+```
+
+Expect one `opsconsole-YYYYMMDD-HHMMSS.dump` file. (`backup.sh` writes to a
+`.dump.partial` file and renames it only once `pg_dump` succeeds, so a
+`*.dump` file is always a complete dump.)
+
 ## 8. Read logs
 
 ```bash
-journalctl -u opsconsole-poller -f          # follow the poller live
+journalctl -u opsconsole-poller -f
+```
+
+follows the poller live (Ctrl-C to stop). The others:
+
+```bash
 journalctl -u opsconsole-maintain --since today
 journalctl -u opsconsole-staleness --since "1 hour ago"
 journalctl -u opsconsole-backup --since yesterday
-systemctl --failed                          # any failed unit, at a glance
+systemctl --failed
 ```
 
 A `check-staleness` failure (exit code 1) is expected to show up here as a
 failed `opsconsole-staleness.service` run whenever the feed or poller has
-actually gone stale — that's the mechanism working, not a bug. It is a
-local alert only (you have to look); see "Decisions you still need to make"
-for turning it into something that pages you.
+actually gone stale — that's the mechanism working, not a bug. On its own
+it is a local alert only (you have to look); the heartbeat in Step 11 is
+what turns it into something that pages you. Heartbeat ping failures show
+up as `heartbeat request failed` warnings in the staleness unit's journal.
 
 ## 9. First-day checks
 
 Give it a full day before trusting it:
 
 - Watch the journal for a while after first starting it
-  (`journalctl -u opsconsole-poller -f`) and confirm there's no crash loop —
-  you should see steady "fetched/inserted" log lines at roughly
-  `POLL_INTERVAL_SECONDS` apart, no repeated tracebacks.
+  (`journalctl -u opsconsole-poller -f`) and confirm there's no crash loop.
+  You should see one line per poll, roughly `POLL_INTERVAL_SECONDS` apart,
+  like `poll ok: stations_seen=2519 rows_inserted=… duplicates=0 skipped=0
+  feed_last_updated=… duration_ms=…`, and no repeated tracebacks. A failed
+  poll logs `poll failed` with a traceback, then `poll failed:
+  stations_seen=None …`.
 - Run the two read-only CLI checks and read their output:
   ```bash
-  run-as-admin python -m opsconsole report            # see Step 5 for run-as-admin
-  run-as-admin python -m opsconsole check-staleness
+  sudo /usr/local/sbin/opsconsole-admin report
   ```
-  (i.e. the `sudo bash -c 'set -a; source /etc/opsconsole.env; ...'` pattern
-  from Step 5, substituting the command). `report` should show a growing
-  `snapshots` count and a `change_ratio` that looks plausible; `check-
-  staleness` should exit 0 and print nothing.
+  ```bash
+  sudo /usr/local/sbin/opsconsole-admin check-staleness
+  echo $?
+  ```
+  `report` should show a growing `snapshots` count and a `change_ratio`
+  that looks plausible; `check-staleness` should print nothing and `echo
+  $?` should print `0`.
 - Once `opsconsole-maintain.timer` has fired at least once against real
-  data (it runs daily at 09:15 UTC; `systemctl list-timers opsconsole-
-  maintain.timer` shows the next run, or trigger it once by hand with
-  `sudo systemctl start opsconsole-maintain.service`), check how long the
-  rollup is taking: `journalctl -u opsconsole-maintain` logs
-  `maintenance: rolled_up=<n> purged=<n>` for each run, and the gap between
-  that unit's start/stop timestamps in the journal is its wall-clock time.
-  For a small station count and 48 hours of rollup window, that number
-  alone is enough to tell whether it's fine. If it starts creeping up
-  as `station_snapshots` grows, get the actual query plan: the rollup SQL
-  lives in `_ROLLUP_SQL` in `src/opsconsole/maintenance.py` — open a `psql`
-  session against the database, paste that SQL with `%(iv)s`, `%(start)s`,
-  `%(end)s` substituted for real values (e.g. `300`, a recent hour
-  boundary, and now), and prefix it with `EXPLAIN (ANALYZE, BUFFERS)` to see
-  where the time and I/O actually go.
+  data (it runs daily at 09:15 UTC; `systemctl list-timers
+  opsconsole-maintain.timer` shows the next run), or after running it once
+  by hand:
+  ```bash
+  sudo /usr/local/sbin/opsconsole-admin maintain
+  ```
+  check how long the rollup is taking. Each run logs `maintenance:
+  rolled_up=<n> purged=<n> window=<start>..<end> purge_cutoff=<time>` (in
+  `journalctl -u opsconsole-maintain` for timer runs, or straight to your
+  terminal for the by-hand run), and the gap between the unit's start/stop
+  timestamps in the journal is its wall-clock time. A run normally re-rolls
+  the 48 hours before the current hour; the very first run, and the first
+  run after maintenance has been down for more than two days, reach
+  further back to catch up (never further than `RETENTION_DAYS`), so they
+  take longer. `purge_cutoff=None` means nothing has been rolled up yet,
+  so nothing was purged. If the normal run starts creeping up as
+  `station_snapshots` grows, get the actual query plan: the rollup SQL
+  lives in `_ROLLUP_SQL` in `src/opsconsole/maintenance.py` — open a
+  `psql` session (`sudo -u postgres psql -d opsconsole`), paste that SQL
+  with `%(iv)s`, `%(start)s`, `%(end)s` substituted for real values (e.g.
+  `300`, a recent hour boundary, and now), and prefix it with `EXPLAIN
+  (ANALYZE, BUFFERS)` to see where the time and I/O actually go.
 
-## 10. Decisions you still need to make
+## 10. 24-hour soak checks
+
+After the poller has run for 24 hours, collect these numbers (write them
+into `docs/data-notes.md` under "Day-one measurements"). Each `psql`
+command below runs as the `postgres` superuser, so it needs no password.
+
+You'll likely see `could not change directory to "/home/ubuntu":
+Permission denied` before each result. That's harmless: `psql` starts in
+your current directory, which the `postgres` user can't read.
+
+Snapshot rows collected, and the time span they cover:
+
+```bash
+sudo -u postgres psql -d opsconsole -c "select count(*), min(polled_at), max(polled_at) from station_snapshots;"
+```
+
+Disk used by the snapshot table (including its indexes):
+
+```bash
+sudo -u postgres psql -d opsconsole -c "select pg_size_pretty(pg_total_relation_size('station_snapshots'));"
+```
+
+Successful vs. failed polls (`t` = ok, `f` = failed):
+
+```bash
+sudo -u postgres psql -d opsconsole -c "select ok, count(*) from polls group by ok order by ok desc;"
+```
+
+And the app's own summary:
+
+```bash
+sudo /usr/local/sbin/opsconsole-admin report
+```
+
+`report`'s `first_polled_at`/`last_polled_at` come from the `polls` table
+and include failed polls, so they won't exactly match the snapshot
+`min`/`max` above (snapshots exist only for successful polls, and only for
+stations whose values changed).
+
+**90-day size estimate at a 60-second interval.** Per day at 60 s the
+poller makes 1,440 polls, each inserting about `change_ratio ×
+stations_seen` rows, so 90 days ≈ `bytes per snapshot row × change_ratio
+× stations per poll × 1440 × 90`. This query does that arithmetic from
+your measured numbers (bytes per row = current table size ÷ current row
+count):
+
+```bash
+sudo -u postgres psql -d opsconsole -c "
+select
+  (select count(*) from station_snapshots) as snapshot_rows,
+  pg_size_pretty(pg_total_relation_size('station_snapshots')) as size_now,
+  round(sum(rows_inserted)::numeric / nullif(sum(stations_seen), 0), 4) as change_ratio,
+  round(avg(stations_seen)) as stations_per_poll,
+  pg_size_pretty((
+    pg_total_relation_size('station_snapshots')::numeric
+      / nullif((select count(*) from station_snapshots), 0)
+    * sum(rows_inserted)::numeric / nullif(sum(stations_seen), 0)
+    * avg(stations_seen) * 1440 * 90
+  )::bigint) as est_90_days_at_60s
+from polls where ok;"
+```
+
+The `change_ratio` measured at 300 s overstates the ratio you'll see at
+60 s (fewer stations change within one minute than within five), so treat
+`est_90_days_at_60s` as an upper bound. Compare it with the VM's free disk
+(`df -h /`) before lowering `POLL_INTERVAL_SECONDS`.
+
+**If you do switch 300 → 60 s**, write down the exact UTC time you
+restarted the poller with the new value in `docs/data-notes.md` ("Poll
+interval changes"). Maintenance re-rolls the last 48 hours with the *new*
+interval, which caps each poll's weight at 2 × 60 s, so the 300-second
+polls inside that window around the switch get counted as covering less
+time than they really did: those hours' `minutes_observed` (and
+`minutes_empty`/`minutes_full`) come out slightly low. The recorded switch
+time tells you which hours to discount.
+
+**Reboot check.** Confirm everything comes back on its own:
+
+```bash
+sudo reboot
+```
+
+Your SSH session drops. Wait a minute, SSH back in, then:
+
+```bash
+systemctl status opsconsole-poller
+journalctl -u opsconsole-poller -b
+systemctl list-timers 'opsconsole-*'
+```
+
+Expect the poller `active (running)`, `poll ok` lines in the journal since
+boot (`-b`), and all three timers listed with a next run time.
+
+## 11. Decisions you still need to make
 
 Two things in this setup are deliberately left as placeholders — picking
 them is a decision, not an engineering task, so don't let "it's not
@@ -224,8 +512,9 @@ configured yet" block you from shipping the rest:
    dead-man's-switch provider (e.g. Healthchecks.io, Cronitor, Better
    Uptime, UptimeRobot's heartbeat monitors — there are several small free
    tiers) that emails/texts you specifically when pings *stop* arriving,
-   create a check there, and put its ping URL in `/etc/opsconsole.env`.
-   Without this, staleness is only visible if you go looking (Step 8).
+   create a check there expecting a ping every 5 minutes (with some grace
+   period), and put its ping URL in `/etc/opsconsole.env`. Without this,
+   staleness is only visible if you go looking (Step 8).
 2. **An off-server backup upload tool for `BACKUP_UPLOAD_CMD`.** `deploy/
    backup.sh` dumps nightly to local disk on the VM and prunes anything
    older than 7 days, but a local-only backup doesn't survive losing the
@@ -235,7 +524,7 @@ configured yet" block you from shipping the rest:
    control — and set `BACKUP_UPLOAD_CMD` to a command that takes the dump
    file path as its last argument.
 
-## 11. Restoring a backup
+## 12. Restoring a backup
 
 Restoring is destructive: it discards every row written after the dump was
 taken, including anything the poller writes while it keeps running. It is
@@ -252,29 +541,43 @@ sudo systemctl stop opsconsole-staleness.timer
 sudo systemctl stop opsconsole-backup.timer
 ```
 
-Find the newest dump, and restore it:
+Find the newest dump (the backup directory is readable only by root and
+`opsconsole`, hence the `sudo sh -c`), and check the name it printed:
 
 ```bash
-ls -t /var/backups/opsconsole/*.dump | head -1
-sudo bash -c 'set -a; source /etc/opsconsole.env; set +a; \
-    pg_restore --clean --if-exists --single-transaction --no-owner \
-    --dbname="$DATABASE_URL" \
-    /var/backups/opsconsole/opsconsole-YYYYMMDD-HHMMSS.dump'
+latest=$(sudo sh -c 'ls -t /var/backups/opsconsole/*.dump | head -1')
+echo "$latest"
 ```
 
-`--clean --if-exists` drops existing objects before recreating them.
-`--single-transaction` wraps the entire restore in one transaction, so if
-anything fails partway through, Postgres rolls back the whole restore
-instead of leaving the database half-restored (without it, `pg_restore`
-carries on past most errors and can leave a partial result). `--no-owner`
-avoids failures if the restoring role differs from whatever owned the
-objects when the dump was taken.
+Then restore it:
+
+```bash
+sudo cat "$latest" | sudo -u postgres pg_restore --clean --if-exists --single-transaction --no-owner --role=opsconsole --dbname=opsconsole
+echo $?
+```
+
+Expect `0`. How this works, and why it's done this way:
+
+- It connects as the `postgres` superuser over the local socket, so it
+  needs no password and doesn't read `/etc/opsconsole.env` at all. (That
+  file is in systemd's `EnvironmentFile=` format, not shell syntax: a
+  value with spaces, such as a `BACKUP_UPLOAD_CMD` with arguments, would
+  be executed as a command if you `source`d it as root. Don't.)
+- `--role=opsconsole --no-owner` makes every restored table owned by the
+  `opsconsole` role, exactly as if the app had created it, whichever role
+  owned the objects when the dump was taken.
+- `sudo cat … |` feeds the dump in on stdin, because the `postgres` user
+  can't read `/var/backups/opsconsole` itself.
+- `--clean --if-exists` drops existing objects before recreating them.
+  `--single-transaction` wraps the entire restore in one transaction, so if
+  anything fails partway through, Postgres rolls back the whole restore
+  instead of leaving the database half-restored (without it, `pg_restore`
+  carries on past most errors and can leave a partial result).
 
 Verify the restore before resuming normal service:
 
 ```bash
-sudo bash -c 'set -a; source /etc/opsconsole.env; set +a; \
-    /opt/opsconsole/.venv/bin/python -m opsconsole report'
+sudo /usr/local/sbin/opsconsole-admin report
 ```
 
 Check that `last_polled_at` in the output matches what you expect from the
@@ -293,19 +596,31 @@ nothing running yet, so the stop/start steps above don't apply:
 
 1. Repeat Steps 1-5 on the new VM (new instance, Postgres, `opsconsole` role
    and database, `opsconsole` system user, repo clone, `/etc/opsconsole.env`
-   — reuse the same `DATABASE_URL` password if you still have it, or set a
-   new one).
-2. Copy the most recent `.dump` file back onto the new VM, from wherever
-   `BACKUP_UPLOAD_CMD` sent it.
-3. Run the `pg_restore` command from above against that file, then the
-   `report` command above to verify it.
-4. Run Step 6 (`migrate`) once more — it should print `up to date` if the
+   and the admin helper — a new password is fine, as long as Step 3 and
+   `DATABASE_URL` in Step 5 match).
+2. Create the backup directory (the same commands as in Step 7; running
+   them again later is harmless):
+   ```bash
+   sudo mkdir -p /var/backups/opsconsole
+   sudo chown opsconsole:opsconsole /var/backups/opsconsole
+   sudo chmod 750 /var/backups/opsconsole
+   ```
+3. Copy the most recent `.dump` file from wherever `BACKUP_UPLOAD_CMD` sent
+   it into your home directory on the new VM (how depends on the tool you
+   picked in Step 11), keeping its `opsconsole-YYYYMMDD-HHMMSS.dump` name.
+   Then move it into the backup directory:
+   ```bash
+   sudo mv ~/opsconsole-*.dump /var/backups/opsconsole/
+   sudo chown opsconsole:opsconsole /var/backups/opsconsole/*.dump
+   ```
+4. Run the `latest=…`, `pg_restore` and `report` commands from above.
+5. Run Step 6's `migrate` once more — it should print `up to date` if the
    dump already included every applied migration, or apply the handful it
-   doesn't.
-5. Continue with Step 7 onward (this is what enables and starts the units
+   doesn't. (Skip Step 6's test poll.)
+6. Continue with Step 7 onward (this is what enables and starts the units
    for the first time on this VM).
 
-## 12. Updating
+## 13. Updating
 
 To deploy a new commit:
 
@@ -313,12 +628,14 @@ To deploy a new commit:
 cd /opt/opsconsole
 sudo -u opsconsole git pull
 sudo -u opsconsole uv sync --frozen
-sudo bash -c 'set -a; source /etc/opsconsole.env; set +a; \
-    /opt/opsconsole/.venv/bin/python -m opsconsole migrate'
+sudo install -m 755 -o root -g root /opt/opsconsole/deploy/opsconsole-admin /usr/local/sbin/opsconsole-admin
+sudo /usr/local/sbin/opsconsole-admin migrate
 sudo systemctl restart opsconsole-poller.service
 ```
 
-The timers don't need restarting — `opsconsole-maintain.timer`,
-`opsconsole-staleness.timer` and `opsconsole-backup.timer` always invoke
-whatever's currently on disk the next time they fire. If the unit files
-themselves changed (rare), re-run Step 7's `cp` + `daemon-reload` first.
+(The `install` line refreshes the admin helper in case it changed; it's
+harmless if it didn't.) The timers don't need restarting —
+`opsconsole-maintain.timer`, `opsconsole-staleness.timer` and
+`opsconsole-backup.timer` always invoke whatever's currently on disk the
+next time they fire. If the unit files themselves changed (rare), re-run
+Step 7's `cp` + `daemon-reload` first.
