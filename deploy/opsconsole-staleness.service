@@ -13,12 +13,13 @@ EnvironmentFile=/etc/opsconsole.env
 ExecStart=/opt/opsconsole/.venv/bin/python -m opsconsole check-staleness
 
 # Exit code 1 (stale, or no successful poll recorded) makes this unit fail,
-# which shows up in `systemctl --failed` and the journal. That failure, plus
-# an optional HEARTBEAT_URL dead-man's-switch service, is the actual alert —
+# which shows up in `systemctl --failed` and the journal. When the check is
+# fresh it pings HEARTBEAT_URL (if set); a dead-man's-switch service on the
+# other end alerts you when those pings stop. That is the actual alert —
 # see docs/deploy.md "Decisions you still need to make".
 
-# Hardening. This command only talks to Postgres; it writes nothing to disk
-# besides its stdout/stderr (captured by journald).
+# Hardening. This command talks to Postgres and (optionally) HEARTBEAT_URL;
+# it writes nothing to disk besides its stdout/stderr (captured by journald).
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

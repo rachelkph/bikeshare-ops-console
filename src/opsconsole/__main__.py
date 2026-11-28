@@ -6,6 +6,9 @@ every invocation. Each command opens its own database connection (except
 ``poll`` without ``--once``, which runs forever and manages its own
 connection lifecycle) and closes it before returning.
 
+When ``check-staleness`` finds the collection fresh it also pings
+``HEARTBEAT_URL`` (if set); see ``_send_heartbeat``.
+
 Exit codes: ``0`` success; ``1`` ``check-staleness`` found the collection
 stale, or ``poll --once`` failed; ``2`` invalid/missing configuration
 (``ConfigError``); ``3`` a database error (failed to connect, or a query
@@ -55,6 +58,27 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check-staleness")
     sub.add_parser("report")
     return parser
+
+
+def _send_heartbeat(settings: Settings) -> None:
+    """GET ``settings.heartbeat_url`` if set. Never raises.
+
+    Called only after ``check-staleness`` finds the collection fresh, so the
+    dead-man's-switch service stops hearing from us when the poller dies,
+    the database is down, the feed freezes, or the whole VM is gone. A
+    failed ping is logged and otherwise ignored: it must not turn a fresh
+    staleness check into a failed one.
+    """
+    if not settings.heartbeat_url:
+        return
+    try:
+        with make_client(settings) as client:
+            response = client.get(settings.heartbeat_url)
+    except Exception as exc:  # noqa: BLE001 - heartbeat failures are logged, not raised
+        logger.warning("heartbeat request failed: %s: %s", type(exc).__name__, exc)
+        return
+    if not response.is_success:
+        logger.warning("heartbeat request failed: HTTP %d", response.status_code)
 
 
 def _print_report(report: dict) -> None:
@@ -111,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             if not result.ok:
                 print(result.message)
                 return 1
+            _send_heartbeat(settings)
             return 0
 
         if args.command == "report":

@@ -142,3 +142,24 @@ def test_info_refresh_db_error_does_not_abort_poll(
 
     assert rec.ok
     assert db.execute("select count(*) from station_latest").fetchone()[0] == 3
+
+
+def test_successful_poll_does_not_ping_heartbeat(db, status_payload, info_payload):
+    # The heartbeat moved to check-staleness (so it also covers a frozen feed);
+    # the poller must never request HEARTBEAT_URL itself.
+    settings = replace(SETTINGS, heartbeat_url="https://hc.example.invalid/ping/abc")
+    requested = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested.append(url)
+        if url == SETTINGS.status_url:
+            return httpx.Response(200, json=status_payload)
+        if url == SETTINGS.info_url:
+            return httpx.Response(200, json=info_payload)
+        return httpx.Response(200)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    rec = run_once(db, client, settings, PollerState(), now=lambda: T0)
+    assert rec.ok
+    assert settings.heartbeat_url not in requested

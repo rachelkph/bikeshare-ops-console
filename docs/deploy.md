@@ -213,8 +213,14 @@ Two things in this setup are deliberately left as placeholders — picking
 them is a decision, not an engineering task, so don't let "it's not
 configured yet" block you from shipping the rest:
 
-1. **A dead-man's-switch heartbeat for `HEARTBEAT_URL`.** The poller pings
-   this URL after each successful poll when it's set. Pick a
+1. **A dead-man's-switch heartbeat for `HEARTBEAT_URL`.** When it's set,
+   the 5-minute staleness check (`opsconsole-staleness.timer`, running
+   `check-staleness`) pings this URL — but only when it finds the
+   collection fresh. So the pings stop, and the provider alerts you, if the
+   poller dies, the database is down, the feed freezes (polls succeed but
+   the data stops changing), or the whole VM is gone. A failed ping is
+   logged as a warning in the staleness unit's journal and doesn't fail
+   the check. Pick a
    dead-man's-switch provider (e.g. Healthchecks.io, Cronitor, Better
    Uptime, UptimeRobot's heartbeat monitors — there are several small free
    tiers) that emails/texts you specifically when pings *stop* arriving,

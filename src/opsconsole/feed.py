@@ -226,11 +226,18 @@ class FetchError(Exception):
     """Raised when a feed URL cannot be fetched and parsed as a JSON object."""
 
 
-def make_client(settings: Settings) -> httpx.Client:
-    """Build an httpx.Client configured with the poller's User-Agent and timeout."""
+def make_client(
+    settings: Settings, *, transport: httpx.BaseTransport | None = None
+) -> httpx.Client:
+    """Build an httpx.Client configured with the poller's User-Agent and timeout.
+
+    ``transport`` is for tests (e.g. ``httpx.MockTransport``); production
+    code leaves it as None.
+    """
     return httpx.Client(
         headers={"User-Agent": settings.user_agent},
         timeout=settings.http_timeout_seconds,
+        transport=transport,
     )
 
 

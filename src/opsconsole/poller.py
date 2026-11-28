@@ -103,12 +103,8 @@ def run_once(
         )
         db.record_poll(conn, rec)
         conn.commit()
-
-        if settings.heartbeat_url:
-            try:
-                client.get(settings.heartbeat_url)
-            except Exception as exc:  # noqa: BLE001 - heartbeat failures are ignored
-                logger.warning("heartbeat request failed: %s: %s", type(exc).__name__, exc)
+        # No heartbeat here: it is sent by `check-staleness` (see __main__),
+        # so that it also stops when the feed freezes or the DB is down.
 
     except Exception as exc:
         logger.exception("poll failed")

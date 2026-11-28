@@ -1,9 +1,12 @@
+import logging
 import os
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 
-from opsconsole import poller
+from opsconsole import __main__ as cli
+from opsconsole import feed, poller
 from opsconsole.__main__ import main
 from opsconsole.db import PollRecord, record_poll
 from opsconsole.maintenance import check_staleness, collection_report
@@ -162,3 +165,77 @@ def test_cli_check_staleness_database_error_exit_code_3(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "database error" in captured.err
+
+
+HEARTBEAT = "https://hc.example.invalid/ping/abc"
+
+
+@pytest.fixture
+def heartbeat(monkeypatch):
+    """Route the CLI's heartbeat client through a MockTransport; no real network.
+
+    Returns a dict whose "requests" list collects every request made and
+    whose "response" entry is the Response (or exception) to answer with.
+    """
+    state = {"requests": [], "response": httpx.Response(200)}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state["requests"].append(request)
+        if isinstance(state["response"], Exception):
+            raise state["response"]
+        return state["response"]
+
+    monkeypatch.setattr(
+        cli,
+        "make_client",
+        lambda settings: feed.make_client(settings, transport=httpx.MockTransport(handler)),
+    )
+    return state
+
+
+def _fresh(db, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    monkeypatch.setenv("HEARTBEAT_URL", HEARTBEAT)
+    real_now = poller.utcnow()
+    record_poll(db, PollRecord(real_now, True, feed_last_updated=real_now))
+    db.commit()
+
+
+def test_cli_check_staleness_pings_heartbeat_when_fresh(db, monkeypatch, heartbeat):
+    _fresh(db, monkeypatch)
+    assert main(["check-staleness"]) == 0
+    assert len(heartbeat["requests"]) == 1
+    req = heartbeat["requests"][0]
+    assert req.method == "GET" and str(req.url) == HEARTBEAT
+    assert req.headers["User-Agent"].startswith("bikeshare-ops-console/")
+
+
+def test_cli_check_staleness_does_not_ping_heartbeat_when_stale(db, monkeypatch, heartbeat):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    monkeypatch.setenv("HEARTBEAT_URL", HEARTBEAT)
+    db.commit()  # no polls at all: stale
+    assert main(["check-staleness"]) == 1
+    assert heartbeat["requests"] == []
+
+
+def test_cli_check_staleness_no_heartbeat_url_no_request(db, monkeypatch, heartbeat):
+    _fresh(db, monkeypatch)
+    monkeypatch.delenv("HEARTBEAT_URL")
+    assert main(["check-staleness"]) == 0
+    assert heartbeat["requests"] == []
+
+
+def test_cli_heartbeat_non_2xx_logs_warning_keeps_exit_0(db, monkeypatch, heartbeat, caplog):
+    _fresh(db, monkeypatch)
+    heartbeat["response"] = httpx.Response(503)
+    with caplog.at_level(logging.WARNING, logger="opsconsole.__main__"):
+        assert main(["check-staleness"]) == 0
+    assert any("heartbeat" in r.message and "503" in r.message for r in caplog.records)
+
+
+def test_cli_heartbeat_network_error_logs_warning_keeps_exit_0(db, monkeypatch, heartbeat, caplog):
+    _fresh(db, monkeypatch)
+    heartbeat["response"] = httpx.ConnectError("boom")
+    with caplog.at_level(logging.WARNING, logger="opsconsole.__main__"):
+        assert main(["check-staleness"]) == 0
+    assert any("heartbeat" in r.message and "ConnectError" in r.message for r in caplog.records)
