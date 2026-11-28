@@ -1,13 +1,40 @@
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from opsconsole import db as db_module
+from opsconsole.feed import StationStatus
 from opsconsole.migrate import apply_migrations
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def st(
+    sid: str,
+    bikes: int = 5,
+    docks: int = 5,
+    last: datetime | None = None,
+    installed: bool = True,
+    renting: bool = True,
+    returning: bool = True,
+) -> StationStatus:
+    """Build a StationStatus for tests, with everything but the given fields None."""
+    return StationStatus(
+        station_id=sid,
+        legacy_id=None,
+        bikes=bikes,
+        ebikes=None,
+        docks=docks,
+        bikes_disabled=None,
+        docks_disabled=None,
+        is_installed=installed,
+        is_renting=renting,
+        is_returning=returning,
+        last_reported=last,
+    )
 
 
 @pytest.fixture
