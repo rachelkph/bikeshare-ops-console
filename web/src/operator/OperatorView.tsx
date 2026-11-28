@@ -13,6 +13,17 @@ import StationDetail from "./StationDetail";
 import StationMap from "./StationMap";
 
 const TICK_MS = 15_000;
+// Used only if the server didn't send stale_after_minutes.
+const DEFAULT_STALE_AFTER_MINUTES = 15;
+
+/** Whether the last poll is older than the threshold (polls failing or the poller down). */
+function pollsStopped(polledAt: string | null, staleAfterMinutes: number | null, now: string) {
+  if (polledAt === null) {
+    return false;
+  }
+  const limitMs = (staleAfterMinutes ?? DEFAULT_STALE_AFTER_MINUTES) * 60_000;
+  return new Date(now).getTime() - new Date(polledAt).getTime() > limitMs;
+}
 
 /** Re-renders every `ms` so relative times ("3 min ago") stay current. */
 function useTick(ms: number): void {
@@ -101,10 +112,19 @@ export default function OperatorView() {
         </p>
       </div>
 
+      {/* Each banner's role="alert" node holds only fixed text; the age, which
+          changes every tick, sits beside it so it isn't re-announced. */}
+      {pollsStopped(state.polledAt, state.staleAfterMinutes, now) ? (
+        <div className="op-banner">
+          <span role="alert">Data not updating</span>
+          <span> — last poll {ago(state.polledAt, now)}. The map and alerts may be out of date.</span>
+        </div>
+      ) : null}
+
       {hasFeedStale(state.alerts) ? (
-        <div className="op-banner" role="alert">
-          Feed not updating — last feed update {ago(state.feedLastUpdated, now)}. Station data may be
-          out of date.
+        <div className="op-banner">
+          <span role="alert">Feed not updating — station data may be out of date.</span>
+          <span> Last feed update {ago(state.feedLastUpdated, now)}.</span>
         </div>
       ) : null}
 

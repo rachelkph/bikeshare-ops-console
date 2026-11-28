@@ -6,7 +6,14 @@ import { NOW, makeAlert, makeStation } from "../test/fixtures";
 import type { LiveState } from "../live";
 
 const live: { state: LiveState; connected: boolean } = {
-  state: { polledAt: null, feedLastUpdated: null, stations: [], alerts: [], loaded: false },
+  state: {
+    polledAt: null,
+    feedLastUpdated: null,
+    stations: [],
+    alerts: [],
+    loaded: false,
+    staleAfterMinutes: null,
+  },
   connected: true,
 };
 
@@ -23,6 +30,7 @@ function setLive(state: Partial<LiveState>, connected = true) {
     stations: [],
     alerts: [],
     loaded: true,
+    staleAfterMinutes: 15,
     ...state,
   };
   live.connected = connected;
@@ -49,7 +57,14 @@ const alerts = [
 ];
 
 test("Loading… before the first load", () => {
-  live.state = { polledAt: null, feedLastUpdated: null, stations: [], alerts: [], loaded: false };
+  live.state = {
+    polledAt: null,
+    feedLastUpdated: null,
+    stations: [],
+    alerts: [],
+    loaded: false,
+    staleAfterMinutes: null,
+  };
   render(<OperatorView />);
   expect(screen.getByRole("heading", { name: "Operator" })).toBeInTheDocument();
   expect(screen.getByText("Loading…")).toBeInTheDocument();
@@ -82,7 +97,33 @@ test("Feed not updating banner when a feed_stale alert is open", () => {
     ],
   });
   render(<OperatorView />);
-  expect(screen.getByRole("alert")).toHaveTextContent(/feed not updating/i);
+  const alertNode = screen.getByRole("alert");
+  expect(alertNode).toHaveTextContent(/feed not updating/i);
+  // The changing age sits outside the live region, so it isn't re-announced.
+  expect(alertNode).not.toHaveTextContent(/ago/);
+  expect(screen.getByText(/last feed update 4 min ago/i)).toBeInTheDocument();
+});
+
+test("Data not updating banner once the last poll is older than the server threshold", () => {
+  // NOW is 12:00; last poll at 11:40 (20 min) with a 15-minute threshold.
+  setLive({ stations, alerts, polledAt: "2026-11-28T11:40:00.000Z", staleAfterMinutes: 15 });
+  render(<OperatorView />);
+  const alertNode = screen.getByRole("alert");
+  expect(alertNode).toHaveTextContent(/^Data not updating/);
+  expect(alertNode).not.toHaveTextContent(/ago/);
+  expect(screen.getByText(/last poll 20 min ago/i)).toBeInTheDocument();
+});
+
+test("no Data not updating banner within the threshold", () => {
+  setLive({ stations, alerts, polledAt: "2026-11-28T11:50:00.000Z", staleAfterMinutes: 15 });
+  const { unmount } = render(<OperatorView />);
+  expect(screen.queryByText(/data not updating/i)).toBeNull();
+  unmount();
+
+  // The threshold comes from the server: 5 minutes makes 10 min too old.
+  setLive({ stations, alerts, polledAt: "2026-11-28T11:50:00.000Z", staleAfterMinutes: 5 });
+  render(<OperatorView />);
+  expect(screen.getByRole("alert")).toHaveTextContent(/data not updating/i);
 });
 
 test("a tile filters the list and the map; clicking again clears it", () => {

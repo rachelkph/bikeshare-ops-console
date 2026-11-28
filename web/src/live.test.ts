@@ -9,6 +9,7 @@ function initialState(): LiveState {
     stations: [],
     alerts: [],
     loaded: false,
+    staleAfterMinutes: null,
   };
 }
 
@@ -47,6 +48,7 @@ describe("applyMessage", () => {
       polled_at: "2026-11-28T12:00:00.000Z",
       feed_last_updated: "2026-11-28T11:58:00.000Z",
       stations: [station],
+      stale_after_minutes: 15,
       exceptions: [alert],
     };
 
@@ -58,6 +60,7 @@ describe("applyMessage", () => {
       stations: [station],
       alerts: [alert],
       loaded: true,
+      staleAfterMinutes: 15,
     });
   });
 
@@ -69,6 +72,7 @@ describe("applyMessage", () => {
       stations: [station],
       alerts: [alert, otherAlert],
       loaded: true,
+      staleAfterMinutes: 15,
     };
     const acked: Alert = { ...alert, acknowledged_at: "2026-11-28T12:05:00.000Z", note: "fixed" };
     const ackMessage: AckMessage = { type: "ack", exception: acked };
@@ -79,6 +83,7 @@ describe("applyMessage", () => {
     // Everything else is untouched.
     expect(next.polledAt).toBe(state.polledAt);
     expect(next.stations).toBe(state.stations);
+    expect(next.staleAfterMinutes).toBe(15);
   });
 });
 
@@ -95,6 +100,7 @@ describe("mergeSnapshot", () => {
     polled_at: "2026-11-28T12:00:00.000Z",
     feed_last_updated: "2026-11-28T11:58:00.000Z",
     stations: [station],
+    stale_after_minutes: 20,
   };
 
   test("a snapshot older than or equal to the current polledAt is ignored", () => {
@@ -104,6 +110,7 @@ describe("mergeSnapshot", () => {
       stations: [],
       alerts: [],
       loaded: true,
+      staleAfterMinutes: 15,
     };
     const older = { ...liveBody, polled_at: "2026-11-28T11:59:00.000Z" };
 
@@ -118,6 +125,7 @@ describe("mergeSnapshot", () => {
       stations: [],
       alerts: [],
       loaded: true,
+      staleAfterMinutes: 15,
     };
 
     expect(mergeSnapshot(prev, liveBody, [alert])).toEqual({
@@ -126,6 +134,7 @@ describe("mergeSnapshot", () => {
       stations: [station],
       alerts: [alert],
       loaded: true,
+      staleAfterMinutes: 20,
     });
   });
 
@@ -138,16 +147,18 @@ describe("mergeSnapshot", () => {
       stations: [station],
       alerts: [alert],
       loaded: true,
+      staleAfterMinutes: 20,
     });
 
     // Even an empty-database snapshot (polled_at null) is accepted when prev is null.
-    const empty = { polled_at: null, feed_last_updated: null, stations: [] };
+    const empty = { polled_at: null, feed_last_updated: null, stations: [], stale_after_minutes: 15 };
     expect(mergeSnapshot(prev, empty, [])).toEqual({
       polledAt: null,
       feedLastUpdated: null,
       stations: [],
       alerts: [],
       loaded: true,
+      staleAfterMinutes: 15,
     });
   });
 });

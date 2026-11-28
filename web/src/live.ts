@@ -21,6 +21,8 @@ export interface LiveState {
   stations: Station[];
   alerts: Alert[];
   loaded: boolean;
+  /** From the server; the view warns once polledAt is older than this. */
+  staleAfterMinutes: number | null;
 }
 
 export function initialLiveState(): LiveState {
@@ -30,6 +32,7 @@ export function initialLiveState(): LiveState {
     stations: [],
     alerts: [],
     loaded: false,
+    staleAfterMinutes: null,
   };
 }
 
@@ -42,6 +45,7 @@ export function applyMessage(state: LiveState, msg: PollMessage | AckMessage): L
       stations: msg.stations,
       alerts: msg.exceptions,
       loaded: true,
+      staleAfterMinutes: msg.stale_after_minutes,
     };
   }
   return {
@@ -66,7 +70,12 @@ export function nextDelay(attempt: number): number {
  */
 export function mergeSnapshot(
   prev: LiveState,
-  live: { polled_at: string | null; feed_last_updated: string | null; stations: Station[] },
+  live: {
+    polled_at: string | null;
+    feed_last_updated: string | null;
+    stations: Station[];
+    stale_after_minutes: number;
+  },
   alerts: Alert[],
 ): LiveState {
   if (prev.polledAt !== null) {
@@ -83,6 +92,7 @@ export function mergeSnapshot(
     stations: live.stations,
     alerts,
     loaded: true,
+    staleAfterMinutes: live.stale_after_minutes,
   };
 }
 

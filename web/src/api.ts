@@ -40,6 +40,7 @@ export interface LiveSnapshot {
   polled_at: string | null;
   feed_last_updated: string | null;
   stations: Station[];
+  stale_after_minutes: number;
   exceptions: Alert[];
 }
 
@@ -48,6 +49,8 @@ export interface PollMessage {
   polled_at: string | null;
   feed_last_updated: string | null;
   stations: Station[];
+  /** Server's threshold: warn when polled_at is older than this. */
+  stale_after_minutes: number;
   exceptions: Alert[];
 }
 
@@ -81,6 +84,7 @@ export async function getLive(): Promise<{
   polled_at: string | null;
   feed_last_updated: string | null;
   stations: Station[];
+  stale_after_minutes: number;
 }> {
   return getJson("/api/stations/live");
 }
