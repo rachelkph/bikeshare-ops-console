@@ -130,6 +130,9 @@ def test_cli_report_prints_key_value_lines(db, monkeypatch, capsys):
         "polls_failed",
         "candidate_rows",
         "change_ratio",
+        "poll_to_render_p95_ms",
+        "freshness_p50_s",
+        "freshness_p95_s",
     ]
     assert f"last_polled_at: {NOW.isoformat()}" in lines
 

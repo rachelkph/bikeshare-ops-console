@@ -2,24 +2,33 @@
 
 See "API shapes" in
 docs/superpowers/plans/2026-11-28-phase-1a-operator-console.md for the exact
-JSON shapes and status codes. ``start_listener`` is accepted and ignored for
-now; Task 6 adds the WebSocket hub and its ``LISTEN`` connection.
+JSON shapes and status codes. ``WS /api/ws`` and the NOTIFY listener live
+in ``opsconsole.api.live``; the listener runs in the app's lifespan when
+``start_listener`` is true.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
+import threading
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Literal
 
 import psycopg
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
-from opsconsole.alerts import AlertClosed, AlertNotFound, acknowledge, open_alerts
+from opsconsole.alerts import Alert, AlertClosed, AlertNotFound, acknowledge, open_alerts
 from opsconsole.api import queries
+from opsconsole.api.live import Hub, handle_client_message, listen_loop
 from opsconsole.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 class AckRequest(BaseModel):
@@ -47,14 +56,44 @@ def create_app(
     pool: ConnectionPool | None = None,
     start_listener: bool = True,
 ) -> FastAPI:
-    """Build the FastAPI app for the operator console's REST API."""
+    """Build the FastAPI app for the operator console's REST API and WebSocket.
+
+    The lifespan runs the NOTIFY listener (when ``start_listener``), stops
+    it on shutdown, and closes the pool only if this function created it.
+    ``app.state.listening`` is set once the listener's LISTEN is in effect.
+    """
+    owns_pool = pool is None
     if pool is None:
         pool = ConnectionPool(
             settings.database_url, open=True, kwargs={"options": "-c TimeZone=UTC"}
         )
+    hub = Hub()
+    listening = threading.Event()
 
-    app = FastAPI(title="opsconsole")
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        stop = asyncio.Event()
+        task = None
+        if start_listener:
+            task = asyncio.create_task(
+                listen_loop(settings, hub, pool, stop=stop, on_listen=listening.set)
+            )
+        try:
+            yield
+        finally:
+            stop.set()
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            await hub.aclose()
+            if owns_pool:
+                await asyncio.to_thread(pool.close)
+
+    app = FastAPI(title="opsconsole", lifespan=lifespan)
     app.state.pool = pool
+    app.state.hub = hub
+    app.state.listening = listening
 
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     app.add_middleware(
@@ -85,20 +124,29 @@ def create_app(
             )
         return {"exceptions": [a.to_json() for a in alerts]}
 
+    def _acknowledge(exception_id: int, note: str) -> Alert:
+        with pool.connection() as conn:
+            return acknowledge(
+                conn,
+                exception_id,
+                note,
+                # Wall-clock, not poll-anchored: acknowledged_at records
+                # when the operator actually acted, which can be well
+                # after (or, with a down poller, long after) the last poll.
+                now=datetime.now(UTC),
+                drain_window_minutes=settings.drain_window_minutes,
+            )
+
     @app.post("/api/exceptions/{exception_id}/ack")
-    def exceptions_ack(exception_id: int, body: AckRequest) -> dict:
+    async def exceptions_ack(
+        exception_id: int, body: AckRequest, background: BackgroundTasks
+    ) -> dict:
+        # The DB work runs in a thread so the event loop (which also serves
+        # the WebSockets and the listener) never blocks on it. ``acknowledge``
+        # commits; the broadcast runs as a background task after the
+        # response is sent, so a slow client never delays the operator.
         try:
-            with pool.connection() as conn:
-                alert = acknowledge(
-                    conn,
-                    exception_id,
-                    body.note,
-                    # Wall-clock, not poll-anchored: acknowledged_at records
-                    # when the operator actually acted, which can be well
-                    # after (or, with a down poller, long after) the last poll.
-                    now=datetime.now(UTC),
-                    drain_window_minutes=settings.drain_window_minutes,
-                )
+            alert = await asyncio.to_thread(_acknowledge, exception_id, body.note)
         except AlertNotFound:
             raise HTTPException(
                 status_code=404, detail=f"unknown exception {exception_id}"
@@ -107,6 +155,24 @@ def create_app(
             raise HTTPException(
                 status_code=409, detail=f"exception {exception_id} is already closed"
             ) from None
-        return alert.to_json()
+        alert_json = alert.to_json()
+        background.add_task(hub.broadcast, {"type": "ack", "exception": alert_json})
+        return alert_json
+
+    @app.websocket("/api/ws")
+    async def ws(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await hub.add(websocket)
+        try:
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                try:
+                    await handle_client_message(hub, pool, message.get("text"))
+                except Exception:  # a bad message never closes the socket
+                    logger.exception("failed to handle websocket message")
+        finally:
+            hub.remove(websocket)
 
     return app

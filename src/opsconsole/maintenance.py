@@ -241,6 +241,12 @@ def collection_report(conn: psycopg.Connection) -> dict:
     ``change_ratio`` is ``sum(rows_inserted) / candidate_rows`` over
     successful polls, or ``None`` when ``candidate_rows`` is zero or NULL
     (no successful polls recorded).
+
+    Delivery metrics (each None when there are no rows): ``poll_to_render_p95_ms``
+    is the 95th percentile of ``render_acks.poll_to_render_ms``;
+    ``freshness_p50_s`` is the median of the per-poll median freshness and
+    ``freshness_p95_s`` the 95th percentile of the per-poll p95 freshness in
+    ``delivery_metrics``. Percentiles are ``percentile_cont`` (interpolated).
     """
     row = conn.execute(
         """
@@ -267,6 +273,18 @@ def collection_report(conn: psycopg.Connection) -> dict:
 
     change_ratio = rows_inserted / candidate_rows if candidate_rows else None
 
+    poll_to_render_p95_ms, freshness_p50_s, freshness_p95_s = conn.execute(
+        """
+        SELECT
+            (SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY poll_to_render_ms)
+             FROM render_acks),
+            (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY freshness_p50_s)
+             FROM delivery_metrics),
+            (SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY freshness_p95_s)
+             FROM delivery_metrics)
+        """
+    ).fetchone()
+
     return {
         "snapshots": snapshots,
         "first_polled_at": first_polled_at,
@@ -275,4 +293,7 @@ def collection_report(conn: psycopg.Connection) -> dict:
         "polls_failed": polls_failed,
         "candidate_rows": candidate_rows,
         "change_ratio": change_ratio,
+        "poll_to_render_p95_ms": poll_to_render_p95_ms,
+        "freshness_p50_s": freshness_p50_s,
+        "freshness_p95_s": freshness_p95_s,
     }
