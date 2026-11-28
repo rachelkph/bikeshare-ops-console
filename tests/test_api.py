@@ -1,0 +1,201 @@
+import os
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from conftest import st
+from fastapi.testclient import TestClient
+from psycopg_pool import ConnectionPool
+
+from opsconsole import db as db_module
+from opsconsole.alerts import evaluate_alerts
+from opsconsole.api.app import create_app
+from opsconsole.config import Settings
+
+pytestmark = pytest.mark.db
+
+T = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+
+
+def m(n):
+    return timedelta(minutes=n)
+
+
+def h(n):
+    return timedelta(hours=n)
+
+
+def _poll(conn, settings, t, statuses, feed=None):
+    """ensure_stations + write_poll + record_poll(ok) + evaluate_alerts, at time t."""
+    feed = t if feed is None else feed
+    ids, _ = db_module.ensure_stations(conn, [(s.station_id, None) for s in statuses])
+    rows = db_module.write_poll(conn, t, statuses, ids)
+    db_module.record_poll(
+        conn,
+        db_module.PollRecord(
+            polled_at=t, ok=True, feed_last_updated=feed,
+            stations_seen=len(statuses), rows_inserted=rows,
+        ),
+    )
+    evaluate_alerts(conn, polled_at=t, feed_last_updated=feed, settings=settings)
+
+
+@pytest.fixture
+def settings():
+    return Settings.from_env({"DATABASE_URL": os.environ["TEST_DATABASE_URL"]})
+
+
+@pytest.fixture
+def pool(db, settings):
+    """A pool on TEST_DATABASE_URL, separate from the `db` fixture's own connection."""
+    p = ConnectionPool(settings.database_url, open=True, kwargs={"options": "-c TimeZone=UTC"})
+    yield p
+    p.close()
+
+
+@pytest.fixture
+def app(settings, pool):
+    return create_app(settings, pool=pool, start_listener=False)
+
+
+@pytest.fixture
+def client(app):
+    return TestClient(app)
+
+
+@pytest.fixture
+def seeded(db, settings):
+    """a: empty past the hold (alert open); b: uninstalled; c: ok;
+    d: present at T - 10m, absent from the latest poll.
+
+    a also has an earlier poll (T - 7h, bikes=5) so the history endpoint has
+    an as-of value before a 6-hour window.
+    """
+    _poll(db, settings, T - h(7), [
+        st("a", bikes=5, last=T - h(7)),
+        st("b", installed=False, last=T - h(7)),
+        st("c", last=T - h(7)),
+    ])
+    _poll(db, settings, T - m(10), [
+        st("a", bikes=0, last=T - m(10)),
+        st("b", installed=False, last=T - m(10)),
+        st("c", last=T - m(10)),
+        st("d", last=T - m(10)),
+    ])
+    _poll(db, settings, T, [
+        st("a", bikes=0, last=T),
+        st("b", installed=False, last=T),
+        st("c", last=T),
+    ])  # d absent from the latest poll
+    db.commit()
+    return T
+
+
+STATION_KEYS = {
+    "station_id", "name", "lat", "lon", "capacity", "bikes", "ebikes", "docks",
+    "is_installed", "is_renting", "is_returning", "last_reported", "state",
+}
+ALERT_KEYS = {
+    "id", "station_id", "name", "kind", "severity", "opened_at",
+    "acknowledged_at", "note", "reason",
+}
+
+
+def test_live_empty_database(client):
+    r = client.get("/api/stations/live")
+    assert r.status_code == 200
+    assert r.json() == {"polled_at": None, "feed_last_updated": None, "stations": []}
+
+
+def test_live_states(client, seeded):
+    r = client.get("/api/stations/live")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["polled_at"] == seeded.isoformat()
+    assert body["feed_last_updated"] == seeded.isoformat()
+
+    by_id = {s["station_id"]: s for s in body["stations"]}
+    assert set(by_id) == {"a", "b", "c"}
+    assert by_id["a"]["state"] == "empty"
+    assert by_id["b"]["state"] == "inactive"
+    assert by_id["c"]["state"] == "ok"
+    assert set(by_id["a"]) == STATION_KEYS
+
+
+def test_live_excludes_stations_absent_from_latest_poll(client, seeded):
+    body = client.get("/api/stations/live").json()
+    assert "d" not in {s["station_id"] for s in body["stations"]}
+
+
+def test_history_limits(client, seeded):
+    assert client.get("/api/stations/a/history", params={"hours": 7}).status_code == 422
+    assert client.get("/api/stations/unknown/history", params={"hours": 6}).status_code == 404
+
+    r = client.get("/api/stations/a/history", params={"hours": 6})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["station_id"] == "a"
+    window_start = seeded - h(6)
+    assert body["points"] == [
+        {"t": window_start.isoformat(), "bikes": 5, "docks": 5},
+        {"t": (seeded - m(10)).isoformat(), "bikes": 0, "docks": 5},
+    ]
+
+
+def test_exceptions_open_sorted(client, seeded):
+    assert client.get("/api/exceptions", params={"status": "closed"}).status_code == 422
+
+    r = client.get("/api/exceptions")
+    assert r.status_code == 200
+    body = r.json()
+    # "a" has two open alerts (empty from the hold, draining from the earlier
+    # poll's bigger bikes count); severity desc puts empty (3) before
+    # draining (2).
+    assert [(e["station_id"], e["kind"]) for e in body["exceptions"]] == [
+        ("a", "empty"),
+        ("a", "draining"),
+    ]
+    assert set(body["exceptions"][0]) == ALERT_KEYS
+
+
+def test_ack_flow(client, seeded):
+    alert_id = client.get("/api/exceptions").json()["exceptions"][0]["id"]
+
+    r = client.post(f"/api/exceptions/{alert_id}/ack", json={"note": "truck en route"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["note"] == "truck en route"
+    assert body["acknowledged_at"] is not None
+
+    listed = client.get("/api/exceptions").json()["exceptions"][0]
+    assert listed["note"] == "truck en route"
+    assert listed["acknowledged_at"] == body["acknowledged_at"]
+
+    r2 = client.post(f"/api/exceptions/{alert_id}/ack", json={"note": "x" * 501})
+    assert r2.status_code == 422
+
+
+def test_ack_unknown_and_closed(client, seeded):
+    r = client.post("/api/exceptions/999999/ack", json={"note": "x"})
+    assert r.status_code == 404
+    assert "detail" in r.json()
+
+    conn = db_module.connect(os.environ["TEST_DATABASE_URL"])
+    try:
+        row = conn.execute(
+            "INSERT INTO exceptions (station, kind, severity, opened_at, closed_at) "
+            "SELECT id, 'full', 3, %s, %s FROM stations WHERE station_id = 'c' "
+            "RETURNING id",
+            (seeded, seeded),
+        ).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+
+    r2 = client.post(f"/api/exceptions/{row[0]}/ack", json={"note": "x"})
+    assert r2.status_code == 409
+    assert "detail" in r2.json()
+
+
+def test_cors_header(client):
+    r = client.get("/api/stations/live", headers={"Origin": "http://localhost:5173"})
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"

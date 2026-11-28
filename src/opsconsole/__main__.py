@@ -1,10 +1,11 @@
 """Command-line entry point: ``python -m opsconsole <command>``.
 
 Subcommands: ``migrate``, ``poll [--once]``, ``maintain``,
-``check-staleness``, ``report``. Settings are read from the environment on
-every invocation. Each command opens its own database connection (except
-``poll`` without ``--once``, which runs forever and manages its own
-connection lifecycle) and closes it before returning.
+``check-staleness``, ``report``, ``api``. Settings are read from the
+environment on every invocation. Each command opens its own database
+connection (except ``poll`` without ``--once``, which runs forever and
+manages its own connection lifecycle, and ``api``, which runs uvicorn and
+manages its own connection pool) and closes it before returning.
 
 When ``check-staleness`` finds the collection fresh it also pings
 ``HEARTBEAT_URL`` (if set); see ``_send_heartbeat``.
@@ -68,6 +69,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("maintain")
     sub.add_parser("check-staleness")
     sub.add_parser("report")
+    sub.add_parser("api")
     return parser
 
 
@@ -114,6 +116,14 @@ def main(argv: list[str] | None = None) -> int:
             run_forever(settings)
         except KeyboardInterrupt:
             pass
+        return 0
+
+    if args.command == "api":
+        import uvicorn
+
+        from opsconsole.api.app import create_app
+
+        uvicorn.run(create_app(settings), host=settings.api_host, port=settings.api_port)
         return 0
 
     try:
