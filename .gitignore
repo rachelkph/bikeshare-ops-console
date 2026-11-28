@@ -10,3 +10,6 @@ __pycache__/
 backups/
 
 .cache/
+
+# private planning notes (kept local, never published)
+docs/PLAN.md
