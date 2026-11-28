@@ -156,7 +156,10 @@ def build_poll_message(
     """
     with pool.connection() as conn:
         live = queries.live_stations(conn)
-        if live["polled_at"] != polled_at.isoformat():
+        # Compare instants: the ISO string carries the session's TimeZone
+        # offset, which need not match the NOTIFY payload's.
+        newest = live["polled_at"]
+        if newest is None or datetime.fromisoformat(newest) != polled_at:
             return None
         alerts = open_alerts(
             conn, now=polled_at, drain_window_minutes=settings.drain_window_minutes

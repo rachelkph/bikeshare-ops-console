@@ -301,3 +301,29 @@ def test_listener_skips_bad_payload_and_keeps_listening(db, settings, pool):
     sent = asyncio.run(scenario())
     assert [m["type"] for m in sent] == ["poll"]
     assert sent[0]["polled_at"] == T0.isoformat()
+
+
+@pytest.mark.db
+def test_build_poll_message_with_non_utc_session(db, settings):
+    """The superseded check compares instants, not ISO strings in the session's zone."""
+    from opsconsole.api.live import build_poll_message
+
+    db.execute("INSERT INTO polls (polled_at, ok) VALUES (%s, true)", (T0,))
+    db.commit()
+    p = ConnectionPool(
+        settings.database_url, open=True, kwargs={"options": "-c TimeZone=America/New_York"}
+    )
+    try:
+        msg = build_poll_message(p, settings, T0)
+        assert msg is not None
+        assert datetime.fromisoformat(msg["polled_at"]) == T0
+        assert build_poll_message(p, settings, T0 - timedelta(minutes=5)) is None
+    finally:
+        p.close()
+
+
+@pytest.mark.db
+def test_build_poll_message_with_no_ok_poll(db, settings, pool):
+    from opsconsole.api.live import build_poll_message
+
+    assert build_poll_message(pool, settings, T0) is None
