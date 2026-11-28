@@ -376,3 +376,19 @@ def _app(settings, pool, **env):
 
     return create_app(replace(settings, **env), pool=pool, start_listener=False)
 
+
+@pytest.mark.db
+def test_ws_rejects_foreign_origin(settings, pool):
+    from starlette.websockets import WebSocketDisconnect
+
+    client = TestClient(_app(settings, pool))
+    evil = {"Origin": "https://evil.example"}
+    with pytest.raises(WebSocketDisconnect) as exc, client.websocket_connect("/api/ws", headers=evil):
+        pass
+    assert exc.value.code == 1008
+    # The configured origin, and no Origin at all (non-browser clients), are allowed.
+    with client.websocket_connect("/api/ws", headers={"Origin": "http://localhost:5173"}) as ws:
+        ws.send_text("ping")
+    with client.websocket_connect("/api/ws") as ws:
+        ws.send_text("ping")
+

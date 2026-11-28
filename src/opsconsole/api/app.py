@@ -161,6 +161,12 @@ def create_app(
 
     @app.websocket("/api/ws")
     async def ws(websocket: WebSocket) -> None:
+        # Browsers always send Origin; refuse cross-site pages (before the
+        # handshake completes). A missing Origin is a non-browser client.
+        origin = websocket.headers.get("origin")
+        if origin is not None and origin not in origins:
+            await websocket.close(code=1008)
+            return
         await websocket.accept()
         await hub.add(websocket)
         acked: set[datetime] = set()
