@@ -30,7 +30,10 @@ def _now(conn: psycopg.Connection) -> datetime:
     """The latest ok poll's ``polled_at``, else wall-clock UTC now.
 
     Anchoring "now" to the last poll (when there is one) keeps history and
-    ack timestamps deterministic in tests without faking the clock.
+    the exceptions list's "{m} min" reason text deterministic in tests
+    without faking the clock. The ack endpoint deliberately does *not* use
+    this: ``acknowledged_at`` must record when the operator actually acted,
+    not the last poll time (see ``exceptions_ack``).
     """
     row = conn.execute(
         "SELECT polled_at FROM polls WHERE ok ORDER BY polled_at DESC LIMIT 1"
@@ -90,7 +93,10 @@ def create_app(
                     conn,
                     exception_id,
                     body.note,
-                    now=_now(conn),
+                    # Wall-clock, not poll-anchored: acknowledged_at records
+                    # when the operator actually acted, which can be well
+                    # after (or, with a down poller, long after) the last poll.
+                    now=datetime.now(UTC),
                     drain_window_minutes=settings.drain_window_minutes,
                 )
         except AlertNotFound:

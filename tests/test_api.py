@@ -160,11 +160,17 @@ def test_exceptions_open_sorted(client, seeded):
 def test_ack_flow(client, seeded):
     alert_id = client.get("/api/exceptions").json()["exceptions"][0]["id"]
 
+    before = datetime.now(UTC)
     r = client.post(f"/api/exceptions/{alert_id}/ack", json={"note": "truck en route"})
+    after = datetime.now(UTC)
     assert r.status_code == 200
     body = r.json()
     assert body["note"] == "truck en route"
     assert body["acknowledged_at"] is not None
+    # acknowledged_at is wall-clock time-of-ack, not the (much earlier)
+    # seeded poll time `seeded`.
+    acked_at = datetime.fromisoformat(body["acknowledged_at"])
+    assert before <= acked_at <= after
 
     listed = client.get("/api/exceptions").json()["exceptions"][0]
     assert listed["note"] == "truck en route"
