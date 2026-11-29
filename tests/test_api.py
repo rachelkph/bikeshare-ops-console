@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -9,11 +10,15 @@ from psycopg_pool import ConnectionPool
 from opsconsole import db as db_module
 from opsconsole.alerts import evaluate_alerts
 from opsconsole.api.app import create_app
+from opsconsole.auth import hash_password, issue_token
 from opsconsole.config import Settings
 
 pytestmark = pytest.mark.db
 
 T = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+
+ADMIN_PASSWORD = "correct horse battery staple"  # test fixture, not a real secret
+ADMIN_SECRET = "s" * 32
 
 
 def m(n):
@@ -60,6 +65,37 @@ def app(settings, pool):
 @pytest.fixture
 def client(app):
     return TestClient(app)
+
+
+@pytest.fixture
+def admin_settings(settings):
+    """``settings`` plus admin login configured, via dataclasses.replace."""
+    return replace(
+        settings,
+        admin_password_hash=hash_password(ADMIN_PASSWORD),
+        admin_token_secret=ADMIN_SECRET,
+    )
+
+
+@pytest.fixture
+def admin_app(admin_settings, pool):
+    # A fixed clock (T, the same instant the `seeded` fixture writes its
+    # latest poll at) keeps token issue/expiry deterministic in tests.
+    return create_app(admin_settings, pool=pool, start_listener=False, now=lambda: T)
+
+
+@pytest.fixture
+def admin_client(admin_app):
+    return TestClient(admin_app)
+
+
+@pytest.fixture
+def auth_headers(admin_client):
+    """A valid ``Authorization`` header, via a real login against ``admin_client``."""
+    token = admin_client.post(
+        "/api/admin/login", json={"password": ADMIN_PASSWORD}
+    ).json()["token"]
+    return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.fixture
@@ -167,11 +203,15 @@ def test_exceptions_open_sorted(client, seeded):
     assert set(body["exceptions"][0]) == ALERT_KEYS
 
 
-def test_ack_flow(client, seeded):
-    alert_id = client.get("/api/exceptions").json()["exceptions"][0]["id"]
+def test_ack_flow(admin_client, seeded, auth_headers):
+    alert_id = admin_client.get("/api/exceptions").json()["exceptions"][0]["id"]
 
     before = datetime.now(UTC)
-    r = client.post(f"/api/exceptions/{alert_id}/ack", json={"note": "truck en route"})
+    r = admin_client.post(
+        f"/api/exceptions/{alert_id}/ack",
+        json={"note": "truck en route"},
+        headers=auth_headers,
+    )
     after = datetime.now(UTC)
     assert r.status_code == 200
     body = r.json()
@@ -182,16 +222,20 @@ def test_ack_flow(client, seeded):
     acked_at = datetime.fromisoformat(body["acknowledged_at"])
     assert before <= acked_at <= after
 
-    listed = client.get("/api/exceptions").json()["exceptions"][0]
+    listed = admin_client.get("/api/exceptions").json()["exceptions"][0]
     assert listed["note"] == "truck en route"
     assert listed["acknowledged_at"] == body["acknowledged_at"]
 
-    r2 = client.post(f"/api/exceptions/{alert_id}/ack", json={"note": "x" * 501})
+    r2 = admin_client.post(
+        f"/api/exceptions/{alert_id}/ack", json={"note": "x" * 501}, headers=auth_headers
+    )
     assert r2.status_code == 422
 
 
-def test_ack_unknown_and_closed(client, seeded):
-    r = client.post("/api/exceptions/999999/ack", json={"note": "x"})
+def test_ack_unknown_and_closed(admin_client, seeded, auth_headers):
+    r = admin_client.post(
+        "/api/exceptions/999999/ack", json={"note": "x"}, headers=auth_headers
+    )
     assert r.status_code == 404
     assert "detail" in r.json()
 
@@ -207,9 +251,88 @@ def test_ack_unknown_and_closed(client, seeded):
     finally:
         conn.close()
 
-    r2 = client.post(f"/api/exceptions/{row[0]}/ack", json={"note": "x"})
+    r2 = admin_client.post(
+        f"/api/exceptions/{row[0]}/ack", json={"note": "x"}, headers=auth_headers
+    )
     assert r2.status_code == 409
     assert "detail" in r2.json()
+
+
+def test_login_ok_and_ack_with_token(admin_client, seeded):
+    alert_id = admin_client.get("/api/exceptions").json()["exceptions"][0]["id"]
+
+    r = admin_client.post("/api/admin/login", json={"password": ADMIN_PASSWORD})
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {"token", "expires_at"}
+
+    r2 = admin_client.post(
+        f"/api/exceptions/{alert_id}/ack",
+        json={"note": "truck en route"},
+        headers={"Authorization": f"Bearer {body['token']}"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["note"] == "truck en route"
+
+
+def test_login_wrong_password_401(admin_client):
+    r = admin_client.post("/api/admin/login", json={"password": "not it"})
+    assert r.status_code == 401
+    assert r.json() == {"detail": "Wrong password"}
+
+
+def test_login_503_when_admin_not_configured(client, seeded):
+    # Review Focus 1: a public deployment that never set the admin env vars
+    # must not silently accept any password, and ack must still be locked.
+    alert_id = client.get("/api/exceptions").json()["exceptions"][0]["id"]
+
+    r = client.post("/api/admin/login", json={"password": "anything"})
+    assert r.status_code == 503
+    assert r.json() == {"detail": "Admin login is not configured"}
+
+    r2 = client.post(f"/api/exceptions/{alert_id}/ack", json={"note": "x"})
+    assert r2.status_code == 401
+    assert r2.json() == {"detail": "Admin sign-in required"}
+
+
+def test_ack_without_or_with_bad_token_401(admin_client, seeded):
+    alert_id = admin_client.get("/api/exceptions").json()["exceptions"][0]["id"]
+
+    r_no_header = admin_client.post(f"/api/exceptions/{alert_id}/ack", json={"note": "x"})
+    assert r_no_header.status_code == 401
+    assert r_no_header.json() == {"detail": "Admin sign-in required"}
+
+    r_junk = admin_client.post(
+        f"/api/exceptions/{alert_id}/ack",
+        json={"note": "x"},
+        headers={"Authorization": "Bearer junk"},
+    )
+    assert r_junk.status_code == 401
+
+    expired_token, _ = issue_token(ADMIN_SECRET, now=T - timedelta(hours=13), ttl_hours=12)
+    r_expired = admin_client.post(
+        f"/api/exceptions/{alert_id}/ack",
+        json={"note": "x"},
+        headers={"Authorization": f"Bearer {expired_token}"},
+    )
+    assert r_expired.status_code == 401
+
+    # Unauthenticated ack is rejected before any DB work: even a
+    # nonexistent exception id comes back 401, not 404.
+    r_unknown = admin_client.post("/api/exceptions/999999/ack", json={"note": "x"})
+    assert r_unknown.status_code == 401
+
+
+def test_admin_check(admin_client):
+    r = admin_client.get("/api/admin/check")
+    assert r.status_code == 401
+
+    login = admin_client.post("/api/admin/login", json={"password": ADMIN_PASSWORD}).json()
+    r2 = admin_client.get(
+        "/api/admin/check", headers={"Authorization": f"Bearer {login['token']}"}
+    )
+    assert r2.status_code == 200
+    assert r2.json() == {"ok": True}
 
 
 def test_cors_header(client):

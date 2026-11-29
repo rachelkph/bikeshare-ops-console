@@ -129,3 +129,47 @@ def test_ws_max_clients_default_and_minimum():
     assert Settings.from_env({"DATABASE_URL": "x", "WS_MAX_CLIENTS": "5"}).ws_max_clients == 5
     with pytest.raises(ConfigError, match="WS_MAX_CLIENTS"):
         Settings.from_env({"DATABASE_URL": "x", "WS_MAX_CLIENTS": "0"})
+
+
+def test_admin_settings_defaults():
+    s = Settings.from_env(BASE)
+    assert s.admin_password_hash is None
+    assert s.admin_token_secret is None
+    assert s.admin_token_hours == 12
+
+
+def test_admin_settings_overrides():
+    secret = "s" * 32
+    s = Settings.from_env(
+        {
+            **BASE,
+            "ADMIN_PASSWORD_HASH": "scrypt$n=16384,r=8,p=1$YQ==$YQ==",
+            "ADMIN_TOKEN_SECRET": secret,
+            "ADMIN_TOKEN_HOURS": "6",
+        }
+    )
+    assert s.admin_password_hash == "scrypt$n=16384,r=8,p=1$YQ==$YQ=="
+    assert s.admin_token_secret == secret
+    assert s.admin_token_hours == 6
+
+
+def test_admin_token_secret_too_short_rejected():
+    with pytest.raises(ConfigError, match="ADMIN_TOKEN_SECRET"):
+        Settings.from_env({**BASE, "ADMIN_TOKEN_SECRET": "s" * 31})
+
+
+def test_admin_token_secret_exactly_32_ok():
+    s = Settings.from_env({**BASE, "ADMIN_TOKEN_SECRET": "s" * 32})
+    assert s.admin_token_secret == "s" * 32
+
+
+@pytest.mark.parametrize("bad", ["0", "169"])
+def test_admin_token_hours_out_of_range_rejected(bad):
+    with pytest.raises(ConfigError, match="ADMIN_TOKEN_HOURS"):
+        Settings.from_env({**BASE, "ADMIN_TOKEN_HOURS": bad})
+
+
+@pytest.mark.parametrize("ok", ["1", "168"])
+def test_admin_token_hours_boundary_ok(ok):
+    s = Settings.from_env({**BASE, "ADMIN_TOKEN_HOURS": ok})
+    assert s.admin_token_hours == int(ok)

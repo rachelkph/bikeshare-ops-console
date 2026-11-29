@@ -13,12 +13,12 @@ import asyncio
 import contextlib
 import logging
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Literal
 
 import psycopg
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, WebSocket
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
@@ -31,6 +31,7 @@ from opsconsole.api.live import (
     handle_client_message,
     listen_loop,
 )
+from opsconsole.auth import issue_token, verify_password, verify_token
 from opsconsole.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 class AckRequest(BaseModel):
     note: str = Field(max_length=500)
+
+
+class LoginRequest(BaseModel):
+    password: str = Field(max_length=200)
 
 
 def _now(conn: psycopg.Connection) -> datetime:
@@ -60,14 +65,19 @@ def create_app(
     *,
     pool: ConnectionPool | None = None,
     start_listener: bool = True,
+    now: Callable[[], datetime] | None = None,
 ) -> FastAPI:
     """Build the FastAPI app for the operator console's REST API and WebSocket.
 
     The lifespan runs the NOTIFY listener (when ``start_listener``), stops
     it on shutdown, and closes the pool only if this function created it.
     ``app.state.listening`` is set once the listener's LISTEN is in effect.
+
+    ``now`` is the clock used for issuing and checking admin tokens
+    (defaults to wall-clock UTC); tests inject a fixed clock here.
     """
     owns_pool = pool is None
+    clock = now or (lambda: datetime.now(UTC))
     if pool is None:
         pool = ConnectionPool(
             settings.database_url, open=True, kwargs={"options": "-c TimeZone=UTC"}
@@ -108,6 +118,33 @@ def create_app(
         allow_headers=["*"],
     )
 
+    def _has_valid_bearer(authorization: str | None) -> bool:
+        if not settings.admin_token_secret or not authorization:
+            return False
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            return False
+        return verify_token(settings.admin_token_secret, token, now=clock())
+
+    async def require_admin(authorization: str | None = Header(default=None)) -> None:
+        if not _has_valid_bearer(authorization):
+            raise HTTPException(status_code=401, detail="Admin sign-in required")
+
+    @app.post("/api/admin/login")
+    def admin_login(body: LoginRequest) -> dict:
+        if not settings.admin_password_hash or not settings.admin_token_secret:
+            raise HTTPException(status_code=503, detail="Admin login is not configured")
+        if not verify_password(body.password, settings.admin_password_hash):
+            raise HTTPException(status_code=401, detail="Wrong password")
+        token, expires_at = issue_token(
+            settings.admin_token_secret, now=clock(), ttl_hours=settings.admin_token_hours
+        )
+        return {"token": token, "expires_at": expires_at.isoformat()}
+
+    @app.get("/api/admin/check")
+    async def admin_check(_admin: None = Depends(require_admin)) -> dict:
+        return {"ok": True}
+
     @app.get("/api/stations/live")
     def stations_live() -> dict:
         with pool.connection() as conn:
@@ -146,7 +183,10 @@ def create_app(
 
     @app.post("/api/exceptions/{exception_id}/ack")
     async def exceptions_ack(
-        exception_id: int, body: AckRequest, background: BackgroundTasks
+        exception_id: int,
+        body: AckRequest,
+        background: BackgroundTasks,
+        _admin: None = Depends(require_admin),
     ) -> dict:
         # The DB work runs in a thread so the event loop (which also serves
         # the WebSockets and the listener) never blocks on it. ``acknowledge``

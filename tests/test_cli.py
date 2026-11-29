@@ -258,3 +258,37 @@ def test_cli_log_level_is_case_insensitive(db, monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "warning")
     db.commit()
     assert main(["report"]) == 0
+
+
+def test_cli_hash_password_prints_a_hash_verify_password_accepts(monkeypatch, capsys):
+    from opsconsole.auth import verify_password
+
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": "s3cret-pass")
+    assert main(["hash-password"]) == 0
+    captured = capsys.readouterr()
+    out = captured.out.strip()
+    assert out and "\n" not in out  # prints the hash only, nothing else
+    assert verify_password("s3cret-pass", out)
+    assert not verify_password("wrong", out)
+
+
+def test_cli_hash_password_rejects_mismatch(monkeypatch, capsys):
+    answers = iter(["first-password", "second-password"])
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": next(answers))
+    assert main(["hash-password"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "match" in captured.err
+
+
+def test_cli_hash_password_rejects_empty(monkeypatch, capsys):
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": "")
+    assert main(["hash-password"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+
+
+def test_cli_hash_password_needs_no_database_url(monkeypatch, capsys):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": "s3cret-pass")
+    assert main(["hash-password"]) == 0

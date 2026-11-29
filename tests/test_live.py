@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import anyio
@@ -14,12 +15,14 @@ from psycopg_pool import ConnectionPool
 from opsconsole.alerts import evaluate_alerts
 from opsconsole.api.app import create_app
 from opsconsole.api.live import Hub, listen_loop
+from opsconsole.auth import issue_token
 from opsconsole.config import Settings
 from opsconsole.maintenance import collection_report
 from opsconsole.poller import PollerState, run_once
 
 T0 = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 WAIT = 3.0  # upper bound on any single wait in this module
+ADMIN_SECRET = "s" * 32  # test fixture, not a real secret
 
 
 @pytest.fixture
@@ -27,7 +30,11 @@ def settings():
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         pytest.skip("TEST_DATABASE_URL is not set")
-    return Settings.from_env({"DATABASE_URL": url})
+    # admin_token_secret set so test_ack_is_broadcast can mint a bearer
+    # token; the ack endpoint now requires one.
+    return replace(
+        Settings.from_env({"DATABASE_URL": url}), admin_token_secret=ADMIN_SECRET
+    )
 
 
 @pytest.fixture
@@ -153,8 +160,13 @@ def test_ack_is_broadcast(db, settings, pool, live_client):
     ).fetchone()[0]
     db.commit()
 
+    token, _ = issue_token(settings.admin_token_secret, now=datetime.now(UTC), ttl_hours=1)
     with live_client.websocket_connect("/api/ws") as ws:
-        r = live_client.post(f"/api/exceptions/{alert_id}/ack", json={"note": "on it"})
+        r = live_client.post(
+            f"/api/exceptions/{alert_id}/ack",
+            json={"note": "on it"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
         assert r.status_code == 200
         msg = recv_type(ws, "ack")
     assert msg["exception"]["id"] == alert_id

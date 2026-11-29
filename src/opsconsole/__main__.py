@@ -1,11 +1,17 @@
 """Command-line entry point: ``python -m opsconsole <command>``.
 
 Subcommands: ``migrate``, ``poll [--once]``, ``maintain``,
-``check-staleness``, ``report``, ``api``. Settings are read from the
-environment on every invocation. Each command opens its own database
-connection (except ``poll`` without ``--once``, which runs forever and
-manages its own connection lifecycle, and ``api``, which runs uvicorn and
-manages its own connection pool) and closes it before returning.
+``check-staleness``, ``report``, ``api``, ``hash-password``. Settings are
+read from the environment on every invocation. Each command opens its own
+database connection (except ``poll`` without ``--once``, which runs forever
+and manages its own connection lifecycle, ``api``, which runs uvicorn and
+manages its own connection pool, and ``hash-password``, which touches no
+database) and closes it before returning.
+
+``hash-password`` prompts twice (via ``getpass``, so nothing echoes),
+refuses an empty or mismatched entry, and prints only the resulting hash to
+stdout for pasting into ``ADMIN_PASSWORD_HASH``. It needs no environment
+configuration, so it runs before ``Settings.from_env`` below.
 
 When ``check-staleness`` finds the collection fresh it also pings
 ``HEARTBEAT_URL`` (if set); see ``_send_heartbeat``.
@@ -19,6 +25,7 @@ failed once connected).
 from __future__ import annotations
 
 import argparse
+import getpass
 import logging
 import os
 import sys
@@ -27,6 +34,7 @@ from datetime import datetime
 import psycopg
 
 from opsconsole import db
+from opsconsole.auth import hash_password
 from opsconsole.config import ConfigError, Settings
 from opsconsole.feed import make_client
 from opsconsole.maintenance import check_staleness, collection_report, run_maintenance
@@ -70,6 +78,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check-staleness")
     sub.add_parser("report")
     sub.add_parser("api")
+    sub.add_parser("hash-password")
     return parser
 
 
@@ -101,8 +110,26 @@ def _print_report(report: dict) -> None:
         print(f"{key}: {value}")
 
 
+def _hash_password_command() -> int:
+    """Prompt twice via ``getpass`` and print the hash of the entered password.
+
+    Never echoes or logs the password itself. Returns 2 (the config-error
+    exit code) on an empty or mismatched entry.
+    """
+    password = getpass.getpass("Password: ")
+    confirm = getpass.getpass("Confirm password: ")
+    if not password or password != confirm:
+        print("passwords did not match or were empty", file=sys.stderr)
+        return 2
+    print(hash_password(password))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+
+    if args.command == "hash-password":
+        return _hash_password_command()
 
     try:
         _configure_logging()

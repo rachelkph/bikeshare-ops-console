@@ -43,6 +43,9 @@ class Settings:
     api_port: int = 8000
     cors_origins: str = "http://localhost:5173"
     ws_max_clients: int = 200
+    admin_password_hash: str | None = None
+    admin_token_secret: str | None = None
+    admin_token_hours: int = 12
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
@@ -70,6 +73,7 @@ class Settings:
             "close_after_clear_minutes",
             "api_port",
             "ws_max_clients",
+            "admin_token_hours",
         }
         float_fields = {"http_timeout_seconds"}
 
@@ -98,6 +102,9 @@ class Settings:
             "api_port",
             "cors_origins",
             "ws_max_clients",
+            "admin_password_hash",
+            "admin_token_secret",
+            "admin_token_hours",
         ):
             raw = get(name)
             if raw is None:
@@ -142,6 +149,19 @@ class Settings:
             value = kwargs[name]
             if value < minimum:  # type: ignore[operator]
                 raise ConfigError(f"{name.upper()} must be at least {minimum}; got {value}")
+
+        admin_token_secret = kwargs["admin_token_secret"]
+        if admin_token_secret is not None and len(admin_token_secret) < 32:
+            raise ConfigError(
+                "ADMIN_TOKEN_SECRET must be at least 32 characters; "
+                f"got {len(admin_token_secret)}"
+            )
+
+        admin_token_hours = kwargs["admin_token_hours"]
+        if not 1 <= admin_token_hours <= 168:  # type: ignore[operator]
+            raise ConfigError(
+                f"ADMIN_TOKEN_HOURS must be between 1 and 168; got {admin_token_hours}"
+            )
 
         timeout = kwargs["http_timeout_seconds"]
         if not timeout > 0:  # type: ignore[operator]  # also rejects NaN
