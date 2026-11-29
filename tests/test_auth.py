@@ -48,3 +48,17 @@ def test_token_rejects_tamper_and_wrong_secret():
 def test_verify_token_rejects_malformed():
     assert not verify_token("s" * 32, "garbage", now=T0)
     assert not verify_token("s" * 32, "notanumber.abcd", now=T0)
+
+
+def test_verify_token_rejects_non_ascii_signature():
+    # Starlette decodes headers as latin-1, so a raw byte like 0xe9 in the
+    # Authorization header arrives here as "é". Must return False, not
+    # raise TypeError from hmac.compare_digest on a non-ASCII str.
+    assert not verify_token("s" * 32, "9999999999.é", now=T0)
+
+
+def test_verify_token_rejects_non_ascii_expiry():
+    # "١٢" is Unicode (Arabic-Indic) digits: int() accepts them but
+    # str.encode("ascii") does not. Must return False, not raise
+    # UnicodeEncodeError.
+    assert not verify_token("s" * 32, "١٢.abc", now=T0)

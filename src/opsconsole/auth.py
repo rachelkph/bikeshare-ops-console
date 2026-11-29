@@ -17,7 +17,10 @@ import binascii
 import hashlib
 import hmac
 import os
+import re
 from datetime import datetime, timedelta
+
+_SIGNATURE_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _SCRYPT_N = 16384
 _SCRYPT_R = 8
@@ -100,13 +103,22 @@ def verify_token(secret: str, token: str, *, now: datetime) -> bool:
     """Constant-time check that ``token`` is unexpired and signed with ``secret``.
 
     Returns False (never raises) for an expired, malformed, or
-    wrong-signature token.
+    wrong-signature token. Both parts are validated as plain ASCII before
+    any encoding or ``hmac`` call: Starlette decodes headers as latin-1, so
+    a non-ASCII ``Authorization`` header value (e.g. raw byte 0xe9) must be
+    rejected here rather than raising ``UnicodeEncodeError`` (from
+    ``.encode("ascii")`` on a non-ASCII expiry) or ``TypeError`` (from
+    ``hmac.compare_digest`` on a non-ASCII signature).
     """
     try:
         expiry_unix, signature = token.split(".", 1)
-        expiry_ts = int(expiry_unix)
     except ValueError:
         return False
+    if not (expiry_unix.isascii() and expiry_unix.isdigit()):
+        return False
+    if not (signature.isascii() and _SIGNATURE_RE.fullmatch(signature)):
+        return False
+    expiry_ts = int(expiry_unix)
     expected_signature = hmac.new(
         secret.encode("utf-8"), expiry_unix.encode("ascii"), hashlib.sha256
     ).hexdigest()

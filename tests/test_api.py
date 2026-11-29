@@ -323,6 +323,22 @@ def test_ack_without_or_with_bad_token_401(admin_client, seeded):
     assert r_unknown.status_code == 401
 
 
+def test_ack_with_non_ascii_bearer_token_401(admin_client, seeded):
+    # Starlette decodes headers as latin-1, so a raw non-ASCII byte (0xe9,
+    # "é" in latin-1) in the Authorization header reaches verify_token as a
+    # str. Sent as raw bytes here (httpx itself refuses a non-ASCII str
+    # header value) to exercise exactly what the ASGI server would deliver.
+    # This must be a clean 401, not a 500 from an uncaught encoding error.
+    alert_id = admin_client.get("/api/exceptions").json()["exceptions"][0]["id"]
+    r = admin_client.post(
+        f"/api/exceptions/{alert_id}/ack",
+        json={"note": "x"},
+        headers={"Authorization": b"Bearer 9999999999.\xe9"},
+    )
+    assert r.status_code == 401
+    assert r.json() == {"detail": "Admin sign-in required"}
+
+
 def test_admin_check(admin_client):
     r = admin_client.get("/api/admin/check")
     assert r.status_code == 401
