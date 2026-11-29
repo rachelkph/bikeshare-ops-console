@@ -68,6 +68,18 @@ class AlertChanges:
     closed: int
 
 
+def format_minutes(m: int) -> str:
+    """Human-readable duration: "<1 min", "N min", "H h", or "H h M min"."""
+    if m == 0:
+        return "<1 min"
+    if m < 60:
+        return f"{m} min"
+    hours, minutes = divmod(m, 60)
+    if minutes == 0:
+        return f"{hours} h"
+    return f"{hours} h {minutes} min"
+
+
 def reason_text(
     kind: str,
     *,
@@ -95,17 +107,17 @@ def reason_text(
             raise ValueError(f"unknown alert kind {kind!r}")
         return f"{recovering[kind]} · clearing"
     if kind == "empty":
-        return f"0 bikes for {minutes} min while renting"
+        return f"0 bikes for {format_minutes(minutes)} while renting"
     if kind == "full":
-        return f"0 open docks for {minutes} min while returning"
+        return f"0 open docks for {format_minutes(minutes)} while returning"
     if kind == "draining":
-        return f"lost {drop} bikes in {window} min"
+        return f"lost {drop} bikes in {format_minutes(window)}"
     if kind == "stale":
         if minutes is None:
             return "no report ever received"
-        return f"no report for {minutes} min"
+        return f"no report for {format_minutes(minutes)}"
     if kind == "feed_stale":
-        return f"feed not updated for {minutes} min"
+        return f"feed not updated for {format_minutes(minutes)}"
     raise ValueError(f"unknown alert kind {kind!r}")
 
 

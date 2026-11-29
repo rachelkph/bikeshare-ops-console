@@ -9,6 +9,7 @@ from opsconsole.alerts import (
     AlertNotFound,
     acknowledge,
     evaluate_alerts,
+    format_minutes,
     open_alerts,
     reason_text,
 )
@@ -182,7 +183,7 @@ def test_full_and_stale_reasons(db):
     alerts = open_alerts(db, now=T + m(12))
     assert [(a.kind, a.reason) for a in alerts] == [
         ("full", "0 open docks for 12 min while returning"),
-        ("stale", "no report for 82 min"),
+        ("stale", "no report for 1 h 22 min"),
     ]
 
 
@@ -194,7 +195,7 @@ def test_reason_text():
         "0 open docks for 3 min while returning"
     )
     assert reason_text("draining", minutes=0, drop=6, window=30) == "lost 6 bikes in 30 min"
-    assert reason_text("stale", minutes=75, drop=None, window=30) == "no report for 75 min"
+    assert reason_text("stale", minutes=75, drop=None, window=30) == "no report for 1 h 15 min"
     assert reason_text("stale", minutes=None, drop=None, window=30) == "no report ever received"
     assert reason_text("feed_stale", minutes=18, drop=None, window=30) == (
         "feed not updated for 18 min"
@@ -308,4 +309,24 @@ def test_reason_text_clearing():
     )
     assert reason_text("draining", minutes=None, drop=None, window=30, clearing=True) == (
         "bikes recovering · clearing"
+    )
+
+
+@pytest.mark.parametrize(
+    "m,expected",
+    [(0, "<1 min"), (1, "1 min"), (59, "59 min"), (60, "1 h"), (876, "14 h 36 min"), (1440, "24 h")],
+)
+def test_format_minutes(m, expected):
+    assert format_minutes(m) == expected
+
+
+def test_reason_text_uses_readable_durations():
+    assert reason_text("empty", minutes=876, drop=None, window=30) == (
+        "0 bikes for 14 h 36 min while renting"
+    )
+    assert reason_text("full", minutes=90, drop=None, window=30, clearing=True) == (
+        "0 open docks for 1 h 30 min while returning · clearing"
+    )
+    assert reason_text("feed_stale", minutes=120, drop=None, window=30) == (
+        "feed not updated for 2 h"
     )
