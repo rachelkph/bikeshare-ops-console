@@ -356,6 +356,38 @@ def test_cors_header(client):
     assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
 
+def test_login_rate_limited_after_10(client):
+    # Review Focus 4: the login limit (default 10/min) applies on top of
+    # the general per-IP limit, and counts every attempt -- even one that
+    # 503s because admin login isn't configured on this `client`.
+    for _ in range(10):
+        r = client.post("/api/admin/login", json={"password": "anything"})
+        assert r.status_code == 503
+
+    r = client.post("/api/admin/login", json={"password": "anything"})
+    assert r.status_code == 429
+    assert r.json() == {"detail": "Too many requests — slow down"}
+    assert int(r.headers["retry-after"]) >= 1
+
+
+def test_general_limit_returns_429_with_retry_after(settings, pool):
+    # A low explicit limit keeps this fast and deterministic, rather than
+    # firing 120+ requests against the shared default-settings `client`.
+    low_settings = replace(settings, rate_limit_per_minute=3)
+    low_client = TestClient(create_app(low_settings, pool=pool, start_listener=False))
+
+    for _ in range(3):
+        assert low_client.get("/api/stations/live").status_code == 200
+
+    r = low_client.get("/api/stations/live", headers={"Origin": "http://localhost:5173"})
+    assert r.status_code == 429
+    assert r.json() == {"detail": "Too many requests — slow down"}
+    assert int(r.headers["retry-after"]) >= 1
+    # CORSMiddleware must still wrap the 429 (added after RateLimitMiddleware
+    # in create_app, so it ends up outermost).
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
 def _exception_scan_loops(plan: dict) -> list[int]:
     """Actual loop counts of every plan node that scans the exceptions table."""
     loops = []

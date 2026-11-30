@@ -173,3 +173,24 @@ def test_admin_token_hours_out_of_range_rejected(bad):
 def test_admin_token_hours_boundary_ok(ok):
     s = Settings.from_env({**BASE, "ADMIN_TOKEN_HOURS": ok})
     assert s.admin_token_hours == int(ok)
+
+
+def test_rate_limit_defaults():
+    s = Settings.from_env(BASE)
+    assert s.rate_limit_per_minute == 120
+    assert s.login_rate_limit_per_minute == 10
+
+
+@pytest.mark.parametrize(
+    ("name", "ok"),
+    [("RATE_LIMIT_PER_MINUTE", "60"), ("LOGIN_RATE_LIMIT_PER_MINUTE", "5")],
+)
+def test_rate_limit_overrides(name, ok):
+    s = Settings.from_env({**BASE, name: ok})
+    assert getattr(s, name.lower()) == int(ok)
+
+
+@pytest.mark.parametrize("name", ["RATE_LIMIT_PER_MINUTE", "LOGIN_RATE_LIMIT_PER_MINUTE"])
+def test_rate_limit_lower_bound_rejected(name):
+    with pytest.raises(ConfigError, match=name):
+        Settings.from_env({**BASE, name: "0"})

@@ -46,6 +46,8 @@ class Settings:
     admin_password_hash: str | None = None
     admin_token_secret: str | None = None
     admin_token_hours: int = 12
+    rate_limit_per_minute: int = 120
+    login_rate_limit_per_minute: int = 10
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
@@ -74,6 +76,8 @@ class Settings:
             "api_port",
             "ws_max_clients",
             "admin_token_hours",
+            "rate_limit_per_minute",
+            "login_rate_limit_per_minute",
         }
         float_fields = {"http_timeout_seconds"}
 
@@ -105,6 +109,8 @@ class Settings:
             "admin_password_hash",
             "admin_token_secret",
             "admin_token_hours",
+            "rate_limit_per_minute",
+            "login_rate_limit_per_minute",
         ):
             raw = get(name)
             if raw is None:
@@ -144,6 +150,8 @@ class Settings:
             "station_stale_minutes": 1,
             "close_after_clear_minutes": 1,
             "ws_max_clients": 1,
+            "rate_limit_per_minute": 1,
+            "login_rate_limit_per_minute": 1,
         }
         for name, minimum in minimums.items():
             value = kwargs[name]

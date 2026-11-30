@@ -33,6 +33,7 @@ from opsconsole.api.live import (
 )
 from opsconsole.auth import issue_token, verify_password, verify_token
 from opsconsole.config import Settings
+from opsconsole.ratelimit import RateLimiter, RateLimitMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,15 @@ def create_app(
     app.state.pool = pool
     app.state.hub = hub
     app.state.listening = listening
+
+    # Added before CORSMiddleware below so CORS ends up outermost (Starlette
+    # wraps in reverse add order) and still decorates a 429 response from
+    # this middleware with the right Access-Control-* headers.
+    app.add_middleware(
+        RateLimitMiddleware,
+        general=RateLimiter(settings.rate_limit_per_minute),
+        login=RateLimiter(settings.login_rate_limit_per_minute),
+    )
 
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     app.add_middleware(
