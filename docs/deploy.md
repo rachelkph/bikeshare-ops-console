@@ -756,6 +756,7 @@ need it.)
 
 ```bash
 sudo systemctl daemon-reload
+sudo systemctl enable --now caddy
 sudo systemctl restart caddy
 systemctl status caddy
 ```
