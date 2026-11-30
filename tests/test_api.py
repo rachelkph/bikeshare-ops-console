@@ -9,7 +9,7 @@ from psycopg_pool import ConnectionPool
 
 from opsconsole import db as db_module
 from opsconsole.alerts import evaluate_alerts
-from opsconsole.api.app import create_app
+from opsconsole.api.app import _LOGIN_SEMAPHORE, create_app
 from opsconsole.auth import hash_password, issue_token
 from opsconsole.config import Settings
 
@@ -354,6 +354,27 @@ def test_admin_check(admin_client):
 def test_cors_header(client):
     r = client.get("/api/stations/live", headers={"Origin": "http://localhost:5173"})
     assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+def test_login_429_when_concurrency_limit_busy(admin_client):
+    # Two scrypt verifications already in flight (each ~16 MiB, on a 1 GB
+    # VM) must make a third login attempt back off rather than start a
+    # third concurrent verification, so a burst of logins can't exhaust the
+    # server's memory.
+    _LOGIN_SEMAPHORE.acquire()
+    _LOGIN_SEMAPHORE.acquire()
+    try:
+        r = admin_client.post("/api/admin/login", json={"password": ADMIN_PASSWORD})
+        assert r.status_code == 429
+        assert r.json() == {"detail": "Too many requests — slow down"}
+        assert r.headers["retry-after"] == "1"
+    finally:
+        _LOGIN_SEMAPHORE.release()
+        _LOGIN_SEMAPHORE.release()
+
+    # The semaphore is released again once free: a normal login still works.
+    r2 = admin_client.post("/api/admin/login", json={"password": ADMIN_PASSWORD})
+    assert r2.status_code == 200
 
 
 def test_login_rate_limited_after_10(client):

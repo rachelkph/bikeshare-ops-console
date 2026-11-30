@@ -37,6 +37,14 @@ from opsconsole.ratelimit import RateLimiter, RateLimitMiddleware
 
 logger = logging.getLogger(__name__)
 
+# Bounds concurrent password verifications: each scrypt call takes roughly
+# 16 MiB (see auth._SCRYPT_MAXMEM) and uvicorn's threadpool can run ~40
+# sync route handlers at once, so an unbounded burst of concurrent logins
+# could exhaust a 1 GB VM. A non-blocking acquire means a login that can't
+# get a slot fails fast with 429 instead of queuing and adding to the
+# memory pressure it's trying to avoid.
+_LOGIN_SEMAPHORE = threading.BoundedSemaphore(2)
+
 
 class AckRequest(BaseModel):
     note: str = Field(max_length=500)
@@ -144,7 +152,17 @@ def create_app(
     def admin_login(body: LoginRequest) -> dict:
         if not settings.admin_password_hash or not settings.admin_token_secret:
             raise HTTPException(status_code=503, detail="Admin login is not configured")
-        if not verify_password(body.password, settings.admin_password_hash):
+        if not _LOGIN_SEMAPHORE.acquire(blocking=False):
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests — slow down",
+                headers={"Retry-After": "1"},
+            )
+        try:
+            password_ok = verify_password(body.password, settings.admin_password_hash)
+        finally:
+            _LOGIN_SEMAPHORE.release()
+        if not password_ok:
             raise HTTPException(status_code=401, detail="Wrong password")
         token, expires_at = issue_token(
             settings.admin_token_secret, now=clock(), ttl_hours=settings.admin_token_hours
