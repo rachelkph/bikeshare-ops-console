@@ -5,9 +5,19 @@ takes its own lock: uvicorn runs sync route handlers in a worker-thread
 pool, so ``allow`` can be called concurrently with itself even though the
 ASGI middleware that calls it runs on the event loop thread.
 
-``client_ip`` picks the key. Caddy sits in front of the API on the same
-host and sets ``X-Forwarded-For``, but that header is only trusted when
-the direct connection came from a trusted proxy (Caddy, on 127.0.0.1) --
+``client_ip`` picks the key. In production, uvicorn itself (started with
+its default ``proxy_headers=True``, ``forwarded_allow_ips="127.0.0.1"`` --
+see ``opsconsole.__main__``'s ``uvicorn.run`` call) already rewrites
+``scope["client"]`` from ``X-Forwarded-For`` before this middleware ever
+sees the request, because Caddy's reverse proxy connects from
+127.0.0.1. So by the time ``client_ip`` runs, ``request.client.host`` is
+already the real client address, not Caddy's -- the ``trusted_proxies``
+check below never actually matches in that deployment, and this
+function's own ``X-Forwarded-For`` handling is dead code there. It's kept
+(a) so unit tests can exercise the trust decision directly without
+spinning up uvicorn, and (b) as the correct behavior if this app is ever
+run behind a proxy without uvicorn's own header handling enabled. Either
+way, the header is trusted only from a peer in ``trusted_proxies`` --
 anyone else could forge it to dodge the limit or frame another IP.
 
 ``RateLimitMiddleware`` is a plain ASGI middleware (not Starlette's

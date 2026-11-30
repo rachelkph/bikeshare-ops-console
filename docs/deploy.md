@@ -649,10 +649,16 @@ certificate automatically — so the public frontend (GitHub Pages) can talk
 to it. The API itself keeps listening on `127.0.0.1:8000` the whole time;
 only Caddy is ever reachable from outside this host.
 
+If you're adding this step to a server that was already set up under
+Steps 1-13 before this section existed, first run Step 13's update
+procedure (`git pull` + `uv sync --frozen` in `/opt/opsconsole`) so the
+code and `deploy/opsconsole.env.example` template you're working from
+below are current; the steps here (in particular 14d) assume that's done.
+
 Unlike Steps 1-13, this step has not been run end to end on a real VM yet
 — **UNVERIFIED**, in particular the exact `iptables` ruleset on a fresh
 Oracle image (14a) and the ACME certificate issuance for an sslip.io name
-(14f). If a command here doesn't behave as described, stop and fix the
+(14g). If a command here doesn't behave as described, stop and fix the
 doc before carrying on, same as the rest of this file.
 
 **Before you start:** pick the hostname the API will answer on
@@ -763,9 +769,49 @@ systemctl status caddy
 
 Expect `active (running)`. Caddy requests its certificate on first use
 (not at startup), so the real proof it worked is the `curl` check in Step
-14f below.
+14g below.
 
-**14d. Install and enable the API service.**
+Caddy ≥ 2.5 (Ubuntu 24.04 ships 2.6.x) already protects against a forged
+`X-Forwarded-For`: its `reverse_proxy` replaces any client-sent value for
+that header with the real downstream address rather than appending to it,
+so a spoofed header from a visitor never reaches the API at all. From
+there, uvicorn (run with its default `proxy_headers=True`,
+`forwarded_allow_ips="127.0.0.1"`) is what actually trusts it, rewriting
+the request's client address from `X-Forwarded-For` whenever the direct
+connection is from 127.0.0.1 — which Caddy, on this same host, always is.
+By the time the app's own rate limiter (`src/opsconsole/ratelimit.py`)
+looks at the request, the client address is already correct; see that
+file's header comment for the rest of the chain.
+
+**14d. Update `/etc/opsconsole.env` for the public API.**
+
+Step 5 installed `/etc/opsconsole.env` from whatever
+`deploy/opsconsole.env.example` looked like at the time. If this server
+was set up before the "Public API" section existed in that template, its
+`/etc/opsconsole.env` is missing the keys this step needs
+(`CORS_ORIGINS`, `API_HOST`, `API_PORT`) — without them, `CORS_ORIGINS`
+falls back to `Settings`' default (`http://localhost:5173`), and the
+public frontend's REST + WebSocket calls would be refused by CORS. Add
+them only if they're not already there, so running this against a file
+that already has them (a fresh install from the current template) is a
+no-op, and the file's ownership/permissions are untouched:
+
+```bash
+for line in 'CORS_ORIGINS=https://rachelkph.github.io' 'API_HOST=127.0.0.1' 'API_PORT=8000'; do
+  key="${line%%=*}"
+  sudo grep -q "^${key}=" /etc/opsconsole.env || echo "$line" | sudo tee -a /etc/opsconsole.env > /dev/null
+done
+sudo stat -c '%a %U:%G' /etc/opsconsole.env
+```
+
+Expect `600 root:root`, unchanged from Step 5. Check the three keys are
+now present:
+
+```bash
+sudo grep -E '^(CORS_ORIGINS|API_HOST|API_PORT)=' /etc/opsconsole.env
+```
+
+**14e. Install and enable the API service.**
 
 ```bash
 sudo cp /opt/opsconsole/deploy/opsconsole-api.service /etc/systemd/system/
@@ -777,9 +823,9 @@ systemctl status opsconsole-api.service
 Expect `active (running)`. At this point the API is up but admin login is
 not configured yet (`ADMIN_PASSWORD_HASH`/`ADMIN_TOKEN_SECRET` are still
 blank from Step 5's template) — `POST /api/admin/login` returns `503`
-until Step 14e.
+until Step 14f.
 
-**14e. Set the admin password.**
+**14f. Set the admin password.**
 
 ```bash
 sudo install -m 700 -o root -g root /opt/opsconsole/deploy/set-admin-password.sh /usr/local/sbin/set-admin-password
@@ -813,7 +859,7 @@ Two things worth knowing before you run this again later:
   Step 12's restore section, for the same reason — the file is
   `EnvironmentFile=` syntax, not shell syntax.
 
-**14f. Check it.**
+**14g. Check it.**
 
 ```bash
 curl -i https://129-80-221-210.sslip.io/api/stations/live
@@ -830,7 +876,7 @@ curl -i -X POST https://129-80-221-210.sslip.io/api/admin/login \
 ```
 
 Expect `404` for the first, and a `200` with a JSON `{"token": ..., "expires_at": ...}`
-body for the second (`401` means the password doesn't match what Step 14e
+body for the second (`401` means the password doesn't match what Step 14f
 set). Finally, point the live frontend at it: the frontend reads its API
 URL from `VITE_API_BASE`, which the `pages.yml` GitHub Actions workflow
 sets from this repo's **`API_BASE` repository variable** (Settings →

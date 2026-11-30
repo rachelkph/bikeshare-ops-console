@@ -4,11 +4,20 @@
 # {$API_HOST}) and reverse-proxies /api/* to the API, which binds only to
 # 127.0.0.1:8000 (API_HOST/API_PORT in /etc/opsconsole.env; see
 # deploy/opsconsole-api.service) -- it is never reachable except through
-# Caddy. Caddy's reverse_proxy sets X-Forwarded-For by default, which is
-# what lets opsconsole.ratelimit.client_ip() trust the real client IP
-# instead of a forged one: keep Caddy on this same host, proxying to
-# 127.0.0.1, so the API's direct peer is always a trusted proxy (see
-# docs/deploy.md Step 14 and src/opsconsole/ratelimit.py).
+# Caddy. Caddy's reverse_proxy sets X-Forwarded-For by default (Caddy >=
+# 2.5, which Ubuntu 24.04 ships at 2.6.x, replaces any client-sent
+# X-Forwarded-For with the real downstream address rather than appending
+# to it, so a forged header never reaches the API at all). uvicorn itself
+# then does the trusting: started with its default proxy_headers=True and
+# forwarded_allow_ips="127.0.0.1" (see opsconsole.__main__'s uvicorn.run
+# call), it rewrites the ASGI scope's client address from that header
+# whenever the direct peer is 127.0.0.1 -- which Caddy always is, since it
+# runs on this same host. By the time the app's own rate limiter
+# (src/opsconsole/ratelimit.py) reads the request's client address, it's
+# already the real one; its own X-Forwarded-For handling is a fallback for
+# other deployments, not what runs here. Keep Caddy on this same host,
+# proxying to 127.0.0.1, for all of this to hold (see docs/deploy.md Step
+# 14).
 #
 # {$API_HOST} is read from Caddy's own process environment (set via a
 # systemd override, not this file -- see docs/deploy.md Step 14), so this
