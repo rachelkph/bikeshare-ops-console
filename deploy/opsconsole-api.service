@@ -1,0 +1,28 @@
+[Unit]
+Description=Bikeshare ops console API (public REST + WebSocket)
+Documentation=https://github.com/rachelkph/bikeshare-ops-console
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opsconsole
+Group=opsconsole
+WorkingDirectory=/opt/opsconsole
+EnvironmentFile=/etc/opsconsole.env
+ExecStart=/opt/opsconsole/.venv/bin/python -m opsconsole api
+Restart=always
+RestartSec=10
+
+# Hardening. The API writes nothing to disk besides its stdout/stderr
+# (captured by journald) and binds only to 127.0.0.1 (API_HOST/API_PORT in
+# /etc/opsconsole.env) -- Caddy (deploy/Caddyfile, deploy/opsconsole.env.example)
+# is the only thing meant to reach it, and the only thing reachable from
+# outside this host on 80/443.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -639,3 +639,197 @@ harmless if it didn't.) The timers don't need restarting —
 `opsconsole-backup.timer` always invoke whatever's currently on disk the
 next time they fire. If the unit files themselves changed (rare), re-run
 Step 7's `cp` + `daemon-reload` first.
+
+## 14. Public API over HTTPS
+
+This exposes the REST + WebSocket API (Steps 1-13 only ran it on
+`127.0.0.1`, unreachable from outside the VM) to the internet, over HTTPS,
+behind [Caddy](https://caddyserver.com/) — which gets and renews the TLS
+certificate automatically — so the public frontend (GitHub Pages) can talk
+to it. The API itself keeps listening on `127.0.0.1:8000` the whole time;
+only Caddy is ever reachable from outside this host.
+
+**Before you start:** pick the hostname the API will answer on
+(`API_HOST`, e.g. `129-80-221-210.sslip.io` — an [sslip.io](https://sslip.io)
+hostname that resolves to your VM's public IP with no DNS setup of your
+own). If Let's Encrypt refuses to issue a certificate for an sslip.io name
+(it sometimes rate-limits or blocklists these shared wildcard domains),
+fall back to a free subdomain from a provider like
+[DuckDNS](https://www.duckdns.org/) pointed at the same IP, and use that
+as `API_HOST` instead — nothing else in this step changes.
+
+**14a. Open ports 80 and 443.**
+
+Caddy needs 80 (for the ACME HTTP-01 challenge, and to redirect to HTTPS)
+and 443 open — both at the OS firewall level and, since this is Oracle
+Cloud, in the cloud provider's own security list (an OS-level rule alone
+isn't enough: Oracle filters traffic before it reaches the VM's `iptables`
+at all).
+
+A stock Oracle Ubuntu 24.04 image ships an `iptables` ruleset that already
+has SSH open and ends in a catch-all `REJECT`, so the new `ACCEPT` rules
+must be inserted *before* that `REJECT` line (`iptables` reads top to
+bottom; a trailing rule is never reached if an earlier one already
+rejected the packet). Find that line's number and insert both new rules at
+it — inserting twice at the same number pushes the `REJECT` rule down by
+two, landing both `ACCEPT` rules above it, in either order:
+
+```bash
+sudo iptables -L INPUT --line-numbers -n
+```
+
+```bash
+reject_line=$(sudo iptables -L INPUT --line-numbers -n | awk '/REJECT/ {print $1; exit}')
+echo "$reject_line"   # the line number computed above; sanity-check it against the listing
+sudo iptables -I INPUT "$reject_line" -p tcp --dport 80 -j ACCEPT
+sudo iptables -I INPUT "$reject_line" -p tcp --dport 443 -j ACCEPT
+sudo iptables -L INPUT --line-numbers -n
+```
+
+The last listing should show the two new `ACCEPT tcp dpt:80` /
+`dpt:443` rules sitting above the `REJECT` line, below the existing SSH
+rule. If `reject_line` came out empty, there's no catch-all `REJECT` in
+`INPUT` on your image — append the two rules instead
+(`sudo iptables -A INPUT -p tcp --dport 80 -j ACCEPT`, same for 443) and
+skip the renumbering.
+
+Install `iptables-persistent` so these rules survive a reboot (the
+installer will ask whether to save your current IPv4/IPv6 rules — say
+yes, now that the new rules are already in place), then save explicitly to
+be sure:
+
+```bash
+sudo apt install -y iptables-persistent
+sudo netfilter-persistent save
+```
+
+Now open the same two ports in Oracle's security list (the cloud-level
+firewall, separate from the VM's own `iptables`): Oracle Cloud console →
+**Networking → Virtual Cloud Networks** → your VCN → **Security Lists** →
+the list attached to your subnet → **Add Ingress Rules**. Add two rules,
+both with source CIDR `0.0.0.0/0`, IP protocol TCP: destination port range
+`80`, and a second with `443`. This stays within the Always Free tier (no
+cost) — it does not create or reserve any new resource, just opens ports
+on the VCN you already have.
+
+**14b. Install Caddy.**
+
+Ubuntu 24.04's own repos don't carry Caddy, so add Caddy's official apt
+repository first:
+
+```bash
+sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo apt update
+sudo apt install -y caddy
+```
+
+This also installs and enables a `caddy.service` systemd unit (owned by
+Caddy's package, not this repo) and creates a `caddy` system user that
+Caddy itself runs as.
+
+**14c. Deploy the Caddyfile.**
+
+`deploy/Caddyfile` reads its hostname from `{$API_HOST}` — Caddy's own
+process environment, not `/etc/opsconsole.env` (Caddy and the API are
+separate services with separate environments) — so set it via a systemd
+override instead of editing the file:
+
+```bash
+sudo install -m 644 -o root -g root /opt/opsconsole/deploy/Caddyfile /etc/caddy/Caddyfile
+sudo mkdir -p /etc/systemd/system/caddy.service.d
+printf '[Service]\nEnvironment=API_HOST=129-80-221-210.sslip.io\n' | sudo tee /etc/systemd/system/caddy.service.d/override.conf
+```
+
+(Replace `129-80-221-210.sslip.io` with your actual `API_HOST` from the
+"before you start" note above — including the DuckDNS fallback if you
+need it.)
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart caddy
+systemctl status caddy
+```
+
+Expect `active (running)`. Caddy requests its certificate on first use
+(not at startup), so the real proof it worked is the `curl` check in Step
+14f below.
+
+**14d. Install and enable the API service.**
+
+```bash
+sudo cp /opt/opsconsole/deploy/opsconsole-api.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now opsconsole-api.service
+systemctl status opsconsole-api.service
+```
+
+Expect `active (running)`. At this point the API is up but admin login is
+not configured yet (`ADMIN_PASSWORD_HASH`/`ADMIN_TOKEN_SECRET` are still
+blank from Step 5's template) — `POST /api/admin/login` returns `503`
+until Step 14e.
+
+**14e. Set the admin password.**
+
+```bash
+sudo install -m 700 -o root -g root /opt/opsconsole/deploy/set-admin-password.sh /usr/local/sbin/set-admin-password
+sudo /usr/local/sbin/set-admin-password
+```
+
+It prompts for the new password twice (nothing echoes), then prints
+`generated a new ADMIN_TOKEN_SECRET` (first run) or `keeping existing
+ADMIN_TOKEN_SECRET` (a later password change), `updated
+/etc/opsconsole.env`, and `restarted opsconsole-api.service`. The password
+and its hash are never passed as a command-line argument (only ever piped
+on stdin to the Python hashing step), so neither ever shows up in `ps` or
+shell history.
+
+Two things worth knowing before you run this again later:
+
+- **Changing the password does not revoke tokens already issued.** A
+  bearer token is signed with `ADMIN_TOKEN_SECRET`, not derived from the
+  password, and stays valid until it expires (`ADMIN_TOKEN_HOURS`, default
+  12h) regardless of a later password change. To force every outstanding
+  admin session to stop working immediately, delete the
+  `ADMIN_TOKEN_SECRET` line from `/etc/opsconsole.env` yourself (so the
+  script generates a fresh one on its next run), or edit the value by hand
+  and run `sudo systemctl restart opsconsole-api`.
+- **Never `source` `/etc/opsconsole.env` in a shell.** `ADMIN_PASSWORD_HASH`
+  is written wrapped in single quotes because the hash itself contains `$`
+  characters (`scrypt$n=...,r=...,p=...$<salt>$<hash>`); systemd's
+  `EnvironmentFile=` parser (used by every `opsconsole-*.service` unit)
+  honors those quotes literally, but a shell would try to expand the `$…`
+  parts as variables or command substitutions. This is the same rule as
+  Step 12's restore section, for the same reason — the file is
+  `EnvironmentFile=` syntax, not shell syntax.
+
+**14f. Check it.**
+
+```bash
+curl -i https://129-80-221-210.sslip.io/api/stations/live
+```
+
+(Use your real `API_HOST`.) Expect `HTTP/2 200`, a `strict-transport-security`
+header, and a JSON body. Then confirm a path outside `/api/*` gets the
+catch-all 404, and that admin login works end to end:
+
+```bash
+curl -i https://129-80-221-210.sslip.io/nonexistent
+curl -i -X POST https://129-80-221-210.sslip.io/api/admin/login \
+    -H 'content-type: application/json' -d '{"password": "the password you just set"}'
+```
+
+Expect `404` for the first, and a `200` with a JSON `{"token": ..., "expires_at": ...}`
+body for the second (`401` means the password doesn't match what Step 14e
+set). Finally, point the live frontend at it — open
+`https://rachelkph.github.io/bikeshare-ops-console/#/operator`, which talks
+to whatever `API_HOST` it's built with (see Task 10's rollout for how that
+gets wired up) — and confirm the console loads live station data.
+
+`deploy/Caddyfile` itself was checked here with `bash -n` on the two shell
+scripts only; validating the Caddyfile's own syntax needs a real `caddy`
+binary (`caddy validate --config /etc/caddy/Caddyfile`, and `caddy fmt
+--diff` to check formatting), which this step's author didn't have
+installed locally — run both once Caddy is installed in 14b, before
+relying on the proxy.

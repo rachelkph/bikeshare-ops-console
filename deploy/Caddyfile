@@ -1,0 +1,34 @@
+# Caddyfile for the opsconsole public API.
+#
+# Caddy terminates HTTPS here (automatic Let's Encrypt certificate for
+# {$API_HOST}) and reverse-proxies /api/* to the API, which binds only to
+# 127.0.0.1:8000 (API_HOST/API_PORT in /etc/opsconsole.env; see
+# deploy/opsconsole-api.service) -- it is never reachable except through
+# Caddy. Caddy's reverse_proxy sets X-Forwarded-For by default, which is
+# what lets opsconsole.ratelimit.client_ip() trust the real client IP
+# instead of a forged one: keep Caddy on this same host, proxying to
+# 127.0.0.1, so the API's direct peer is always a trusted proxy (see
+# docs/deploy.md Step 14 and src/opsconsole/ratelimit.py).
+#
+# {$API_HOST} is read from Caddy's own process environment (set via a
+# systemd override, not this file -- see docs/deploy.md Step 14), so this
+# file never needs editing when the hostname changes.
+#
+# There is no web UI served from here: the frontend is a static site on
+# GitHub Pages (https://rachelkph.github.io/bikeshare-ops-console/); this
+# host serves only the JSON REST + WebSocket API under /api/*. Anything
+# else gets a plain 404.
+
+{$API_HOST} {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+	}
+
+	reverse_proxy /api/* 127.0.0.1:8000
+
+	respond 404
+}

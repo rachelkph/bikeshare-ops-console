@@ -9,16 +9,27 @@ real-time, on a map.
 
 Uses publicly available bikeshare data; not affiliated with or endorsed by Citi Bike or Lyft.
 
+**Live:** https://rachelkph.github.io/bikeshare-ops-console/#/operator
+
+Anyone who opens that link gets the full Operator console — live map,
+alert queue, station detail — with no sign-in: it's read-only by default,
+and "acknowledging" an alert as a visitor just records the ack locally in
+your browser, labeled "Demo: your acknowledgments aren't saved," without
+touching the server. Signing in as admin (the "Admin" link in the footer)
+unlocks real, persisted acknowledgments, using a password set on the
+server (see `docs/deploy.md`, Step 14) rather than anything stored in this
+repo.
+
 ## Status
 
 | Phase | Description | Status |
 | --- | --- | --- |
-| Phase 0 | Poller | done (running locally; server deploy in progress) |
+| Phase 0 | Poller | done (running on the server) |
 | Phase 0.5 | Historical backfill | not started |
 | Phase 1A | Operator console (alerts, API, live push, Operator tab) | done |
-| Phase 1 (Rider tab) | Live map for riders | in progress |
+| Phase 1 (Rider tab) | Live map for riders | done |
 | Phase 1 (Planner tab) | Historical/planning view | not started |
-| Phase 1L | Public launch | not started |
+| Phase 1L | Public launch | in progress |
 | Phase 2 | Availability forecast | not started |
 | Phase 2.5 | Rider forecasts and commute check | not started |
 | Phase 3 | Rebalancing suggestions | not started |
@@ -37,19 +48,29 @@ flowchart LR
     poller["Poller<br/>(opsconsole poll)"]
     db[("PostgreSQL<br/>station_snapshots, exceptions")]
     notify["LISTEN/NOTIFY"]
-    api["FastAPI<br/>REST + WebSocket"]
-    ws["WebSocket<br/>/api/ws"]
-    browser["React / MapLibre<br/>Operator tab"]
+    api["FastAPI<br/>REST + WebSocket<br/>(127.0.0.1:8000)"]
+    caddy["Caddy<br/>HTTPS reverse proxy"]
+    pages["GitHub Pages<br/>React / MapLibre app"]
+    browser["Browser<br/>Rider + Operator tabs"]
 
     feed -->|poll every N s| poller
     poller -->|change-only insert| db
     poller -->|one NOTIFY per poll, on commit| notify
     notify -->|LISTEN| api
     db -->|REST query| api
-    api -->|full state, once per poll| ws
-    ws --> browser
-    browser -->|initial load, ack| api
+    pages -->|serves static assets| browser
+    browser -->|HTTPS: REST + WebSocket, initial load + ack| caddy
+    caddy -->|reverse_proxy /api/*| api
+    api -->|full state, once per poll| caddy
 ```
+
+The frontend is a static site on GitHub Pages; it never talks to Postgres
+or the poller directly. The browser's REST calls and WebSocket connection
+go over HTTPS to Caddy (`deploy/Caddyfile`), which terminates TLS and
+reverse-proxies `/api/*` to the FastAPI backend, listening only on
+`127.0.0.1:8000` (`deploy/opsconsole-api.service`) — nothing but Caddy can
+reach it. See `docs/deploy.md` Step 14 for how that's wired up on the
+server.
 
 The poller fetches `station_status` (and `station_information` once a
 day), diffs each station against its last-known state, and writes only
@@ -66,8 +87,14 @@ arrives.
 ## Development setup
 
 This sets up the project locally, for development. Tested on macOS with
-Homebrew. There is no authentication and no "demo mode" yet (both are
-planned for Phase 1L) — run this locally, not on a public network.
+Homebrew. Admin login and rate limiting exist in the API (see "Live" above),
+but `.env.example`'s `ADMIN_PASSWORD_HASH`/`ADMIN_TOKEN_SECRET` default to
+blank, which leaves admin login disabled locally — set them (see
+`.env.example`'s comments) if you need to test the admin-only ack path;
+otherwise the demo ack path works with no setup. This section runs
+everything unproxied on `localhost`, not behind HTTPS, so still don't
+expose it to a public network as set up here — see `docs/deploy.md` for
+how the server runs it behind Caddy.
 
 Prerequisites:
 
