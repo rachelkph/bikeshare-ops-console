@@ -69,3 +69,10 @@ slightly low. The switch time below tells you which hours to discount.
 | Restarted at (UTC) | From (s) | To (s) | Notes |
 |---|---|---|---|
 | (initial deploy) | — | 300 | |
+
+## Collectors
+
+From 2026-11-28 to 2026-11-30 the feed was polled twice: by the Oracle
+server and by a development Mac (a local database, not the public one).
+The Mac poller was stopped on 2026-11-30, so the server's database is the
+only collector and the single source for the public site.

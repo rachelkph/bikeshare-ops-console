@@ -28,8 +28,8 @@ repo.
 | Phase 0.5 | Historical backfill | not started |
 | Phase 1A | Operator console (alerts, API, live push, Operator tab) | done |
 | Phase 1 (Rider tab) | Live map for riders | done |
-| Phase 1 (Planner tab) | Historical/planning view | not started |
-| Phase 1L | Public launch | in progress |
+| Phase 1 (Planner tab) | Availability forecast view | placeholder ("coming soon") |
+| Phase 1L | Public launch (GitHub Pages + HTTPS API on the server) | done |
 | Phase 2 | Availability forecast | not started |
 | Phase 2.5 | Rider forecasts and commute check | not started |
 | Phase 3 | Rebalancing suggestions | not started |

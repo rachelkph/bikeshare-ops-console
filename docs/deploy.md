@@ -655,11 +655,14 @@ procedure (`git pull` + `uv sync --frozen` in `/opt/opsconsole`) so the
 code and `deploy/opsconsole.env.example` template you're working from
 below are current; the steps here (in particular 14d) assume that's done.
 
-Unlike Steps 1-13, this step has not been run end to end on a real VM yet
-— **UNVERIFIED**, in particular the exact `iptables` ruleset on a fresh
-Oracle image (14a) and the ACME certificate issuance for an sslip.io name
-(14g). If a command here doesn't behave as described, stop and fix the
-doc before carrying on, same as the rest of this file.
+This step was run end to end on the real VM on 2026-11-30 (Oracle
+Ubuntu 24.04 image, Caddy 2.6.2 from `universe`, a Let's Encrypt
+certificate issued for `129-80-221-210.sslip.io` on the first try). Two
+things observed there: the stock image already ships `iptables-persistent`
+(14a's install line is then a no-op), and the catch-all `REJECT` was line
+5 of `INPUT`. If a command here doesn't behave as described on your
+image, stop and fix the doc before carrying on, same as the rest of this
+file.
 
 **Before you start:** pick the hostname the API will answer on
 (`API_HOST`, e.g. `129-80-221-210.sslip.io` — an [sslip.io](https://sslip.io)
@@ -887,10 +890,9 @@ rebuild and redeploy Pages with it. Then open
 `https://rachelkph.github.io/bikeshare-ops-console/#/operator` and confirm
 the console loads live station data.
 
-`deploy/set-admin-password.sh` was checked here with `bash -n`, plus a
-local dry run against a scratch env file (not a real server) to exercise
-its rewrite logic. `deploy/Caddyfile` has **not** been validated against a
-real Caddy binary (`caddy validate --config /etc/caddy/Caddyfile`, and
-`caddy fmt --diff` to check formatting) — this step's author didn't have
-`caddy` installed locally. Run both once Caddy is installed in 14b, before
-relying on the proxy.
+On the real VM (2026-11-30), `caddy validate --config /etc/caddy/Caddyfile`
+reported `Valid configuration`, and every check above passed: 200 with a
+valid certificate and HSTS, 404 outside `/api/*`, the CORS header for the
+Pages origin, gzip, 401 on an unauthenticated ack, admin login, and a live
+`poll` message over `wss://…/api/ws`. Note that `set-admin-password` must be
+run from a real terminal (`ssh -t …`): it reads the password from a TTY.
