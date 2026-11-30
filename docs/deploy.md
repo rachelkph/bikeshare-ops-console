@@ -831,14 +831,20 @@ curl -i -X POST https://129-80-221-210.sslip.io/api/admin/login \
 
 Expect `404` for the first, and a `200` with a JSON `{"token": ..., "expires_at": ...}`
 body for the second (`401` means the password doesn't match what Step 14e
-set). Finally, point the live frontend at it — open
-`https://rachelkph.github.io/bikeshare-ops-console/#/operator`, which talks
-to whatever `API_HOST` it's built with (see Task 10's rollout for how that
-gets wired up) — and confirm the console loads live station data.
+set). Finally, point the live frontend at it: the frontend reads its API
+URL from `VITE_API_BASE`, which the `pages.yml` GitHub Actions workflow
+sets from this repo's **`API_BASE` repository variable** (Settings →
+Secrets and variables → Actions → Variables on github.com) — set that
+variable to `https://<your API_HOST>` (it must be `https://`; the workflow
+fails the build otherwise) and push to `main` (or re-run the workflow) to
+rebuild and redeploy Pages with it. Then open
+`https://rachelkph.github.io/bikeshare-ops-console/#/operator` and confirm
+the console loads live station data.
 
-`deploy/Caddyfile` itself was checked here with `bash -n` on the two shell
-scripts only; validating the Caddyfile's own syntax needs a real `caddy`
-binary (`caddy validate --config /etc/caddy/Caddyfile`, and `caddy fmt
---diff` to check formatting), which this step's author didn't have
-installed locally — run both once Caddy is installed in 14b, before
+`deploy/set-admin-password.sh` was checked here with `bash -n`, plus a
+local dry run against a scratch env file (not a real server) to exercise
+its rewrite logic. `deploy/Caddyfile` has **not** been validated against a
+real Caddy binary (`caddy validate --config /etc/caddy/Caddyfile`, and
+`caddy fmt --diff` to check formatting) — this step's author didn't have
+`caddy` installed locally. Run both once Caddy is installed in 14b, before
 relying on the proxy.

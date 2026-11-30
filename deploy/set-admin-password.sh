@@ -112,7 +112,10 @@ fi
 tmp_file=$(umask 077 && mktemp "${ENV_FILE}.XXXXXX")
 trap 'rm -f "$tmp_file"' EXIT
 
-grep -v -E '^(ADMIN_PASSWORD_HASH|ADMIN_TOKEN_SECRET)=' "$ENV_FILE" > "$tmp_file"
+# grep -v exits 1 (not an error here) if every line in the file matches
+# and gets filtered out -- e.g. a file containing only these two
+# settings -- which would otherwise abort the script under `set -e`.
+{ grep -v -E '^(ADMIN_PASSWORD_HASH|ADMIN_TOKEN_SECRET)=' "$ENV_FILE" || true; } > "$tmp_file"
 {
 	printf 'ADMIN_PASSWORD_HASH='\''%s'\''\n' "$password_hash"
 	printf 'ADMIN_TOKEN_SECRET=%s\n' "$admin_token_secret"

@@ -18,6 +18,15 @@
 # GitHub Pages (https://rachelkph.github.io/bikeshare-ops-console/); this
 # host serves only the JSON REST + WebSocket API under /api/*. Anything
 # else gets a plain 404.
+#
+# The two routes below use explicit `handle` blocks rather than a bare
+# `reverse_proxy /api/*` + `respond 404`: Caddy's default directive order
+# runs `respond` BEFORE `reverse_proxy` (... copy_response, respond,
+# metrics, reverse_proxy, php_fastcgi, file_server ...), so an unmatched
+# `respond 404` sitting after `reverse_proxy` in the file would still run
+# first and 404 every request -- including /api/* and the WebSocket.
+# `handle`/`handle_path` blocks are mutually exclusive regardless of
+# directive order, so only one of them ever runs for a given request.
 
 {$API_HOST} {
 	encode gzip
@@ -28,7 +37,11 @@
 		Referrer-Policy "no-referrer"
 	}
 
-	reverse_proxy /api/* 127.0.0.1:8000
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8000
+	}
 
-	respond 404
+	handle {
+		respond 404
+	}
 }
