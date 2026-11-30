@@ -70,7 +70,13 @@ export interface History {
   points: HistoryPoint[];
 }
 
-const BASE_URL: string = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
+// Stripped of any trailing slash(es): every call below joins this with a
+// path that already starts with "/", so an unstripped "https://host/"
+// would produce "https://host//api/...".
+const BASE_URL: string = ((import.meta.env.VITE_API_BASE as string | undefined) ?? "").replace(
+  /\/+$/,
+  "",
+);
 
 /** Thrown for any non-2xx response; callers branch on `status`, not on message text. */
 export class HttpError extends Error {
