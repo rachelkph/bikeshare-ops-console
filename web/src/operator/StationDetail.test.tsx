@@ -3,11 +3,16 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import StationDetail from "./StationDetail";
 import { NOW, makeAlert, makeStation } from "../test/fixtures";
 import * as api from "../api";
+import { HttpError } from "../api";
 
-vi.mock("../api", () => ({
-  getHistory: vi.fn(),
-  postAck: vi.fn(),
-}));
+vi.mock("../api", async () => {
+  const actual = await vi.importActual<typeof api>("../api");
+  return {
+    HttpError: actual.HttpError,
+    getHistory: vi.fn(),
+    postAck: vi.fn(),
+  };
+});
 
 const getHistory = vi.mocked(api.getHistory);
 const postAck = vi.mocked(api.postAck);
@@ -80,11 +85,11 @@ test("history failure shows a plain error line", async () => {
   expect(await screen.findByText("Couldn't load history.")).toBeInTheDocument();
 });
 
-test("Acknowledge posts the note and shows acknowledged state; shows an error on 409", async () => {
+test("admin ack calls postAck with the bearer token and shows acknowledged state", async () => {
   postAck.mockResolvedValueOnce(
     makeAlert({ acknowledged_at: "2026-11-28T11:59:00.000Z", note: "truck en route" }),
   );
-  const { unmount } = render(<StationDetail station={station} alert={makeAlert()} now={NOW} />);
+  render(<StationDetail station={station} alert={makeAlert()} now={NOW} token="tok-1" />);
 
   const note = screen.getByLabelText("Note");
   expect(note).toHaveAttribute("maxLength", "500");
@@ -93,22 +98,95 @@ test("Acknowledge posts the note and shows acknowledged state; shows an error on
 
   expect(await screen.findByText("Acknowledged 1 min ago")).toBeInTheDocument();
   expect(screen.getByText("truck en route")).toBeInTheDocument();
-  expect(postAck).toHaveBeenCalledWith(1, "truck en route");
+  expect(postAck).toHaveBeenCalledWith(1, "truck en route", "tok-1");
   expect(screen.queryByRole("button", { name: "Acknowledge" })).toBeNull();
-  unmount();
+});
 
-  postAck.mockRejectedValueOnce(new Error("POST /api/exceptions/2/ack failed: 409"));
-  render(<StationDetail station={station} alert={makeAlert({ id: 2 })} now={NOW} />);
+test('409 shows "This alert already closed." via HttpError.status', async () => {
+  postAck.mockRejectedValueOnce(new HttpError(409, "Alert already closed"));
+  render(<StationDetail station={station} alert={makeAlert({ id: 2 })} now={NOW} token="tok-1" />);
   fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
   expect(await screen.findByText("This alert already closed.")).toBeInTheDocument();
 });
 
 test("other ack failures ask to try again and keep the form", async () => {
-  postAck.mockRejectedValueOnce(new Error("POST /api/exceptions/1/ack failed: 500"));
-  render(<StationDetail station={station} alert={makeAlert()} now={NOW} />);
+  postAck.mockRejectedValueOnce(new HttpError(500));
+  render(<StationDetail station={station} alert={makeAlert()} now={NOW} token="tok-1" />);
   fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
   expect(await screen.findByText("Couldn't acknowledge — try again.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Acknowledge" })).toBeEnabled();
+});
+
+test("demo ack (no admin token) never calls the server and shows the demo note", async () => {
+  const onDemoAck = vi.fn();
+  render(
+    <StationDetail
+      station={station}
+      alert={makeAlert()}
+      now={NOW}
+      onDemoAck={onDemoAck}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText("Note"), { target: { value: "truck en route" } });
+  fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+
+  expect(postAck).not.toHaveBeenCalled();
+  expect(onDemoAck).toHaveBeenCalledWith(1, "truck en route");
+  await screen.findByRole("img");
+});
+
+test("a recorded demo ack shows as acknowledged with the demo note", async () => {
+  render(
+    <StationDetail
+      station={station}
+      alert={makeAlert()}
+      now={NOW}
+      demoAck={{ acknowledgedAt: NOW, note: "truck en route" }}
+    />,
+  );
+  expect(screen.getByText("Acknowledged just now")).toBeInTheDocument();
+  expect(screen.getByText("truck en route")).toBeInTheDocument();
+  expect(screen.getByText("Demo: your acknowledgments aren't saved")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Acknowledge" })).toBeNull();
+  await screen.findByRole("img");
+});
+
+test("an expired token falls back to demo with a message", async () => {
+  postAck.mockRejectedValueOnce(new HttpError(401, "Admin sign-in required"));
+  const onExpire = vi.fn();
+  const onDemoAck = vi.fn();
+  const { rerender } = render(
+    <StationDetail
+      station={station}
+      alert={makeAlert()}
+      now={NOW}
+      token="tok-1"
+      onExpire={onExpire}
+      onDemoAck={onDemoAck}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText("Note"), { target: { value: "truck en route" } });
+  fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+
+  expect(await screen.findByText("Session expired — sign in again")).toBeInTheDocument();
+  expect(onExpire).toHaveBeenCalled();
+  expect(onDemoAck).not.toHaveBeenCalled();
+
+  // The parent clears the token once it sees `onExpire`; the same control
+  // then behaves as demo for the retry, still carrying the typed note.
+  rerender(
+    <StationDetail
+      station={station}
+      alert={makeAlert()}
+      now={NOW}
+      token={null}
+      onExpire={onExpire}
+      onDemoAck={onDemoAck}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+  expect(postAck).toHaveBeenCalledTimes(1);
+  expect(onDemoAck).toHaveBeenCalledWith(1, "truck en route");
 });
 
 test("an alert already acknowledged (e.g. via the WS ack message) shows that state", async () => {

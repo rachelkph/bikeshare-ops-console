@@ -72,10 +72,32 @@ export interface History {
 
 const BASE_URL: string = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
 
+/** Thrown for any non-2xx response; callers branch on `status`, not on message text. */
+export class HttpError extends Error {
+  status: number;
+
+  constructor(status: number, detail?: string) {
+    super(detail ?? `HTTP ${status}`);
+    this.name = "HttpError";
+    this.status = status;
+  }
+}
+
+/** The server's `{"detail": "..."}` body, when the response has one. */
+async function readDetail(res: Response): Promise<string | undefined> {
+  try {
+    const body: unknown = await res.json();
+    const detail = (body as { detail?: unknown } | null)?.detail;
+    return typeof detail === "string" ? detail : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function getJson<T>(path: string): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`);
   if (!res.ok) {
-    throw new Error(`GET ${path} failed: ${res.status}`);
+    throw new HttpError(res.status, await readDetail(res));
   }
   return (await res.json()) as T;
 }
@@ -99,14 +121,35 @@ export async function getHistory(stationId: string, hours = 6): Promise<History>
   );
 }
 
-export async function postAck(id: number, note: string): Promise<Alert> {
+/** Requires an admin bearer token; the server 401s ("Admin sign-in required") without one. */
+export async function postAck(id: number, note: string, token: string): Promise<Alert> {
   const res = await fetch(`${BASE_URL}/api/exceptions/${id}/ack`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: JSON.stringify({ note }),
   });
   if (!res.ok) {
-    throw new Error(`POST /api/exceptions/${id}/ack failed: ${res.status}`);
+    throw new HttpError(res.status, await readDetail(res));
   }
   return (await res.json()) as Alert;
+}
+
+export async function login(password: string): Promise<{ token: string; expires_at: string }> {
+  const res = await fetch(`${BASE_URL}/api/admin/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  if (!res.ok) {
+    throw new HttpError(res.status, await readDetail(res));
+  }
+  return (await res.json()) as { token: string; expires_at: string };
+}
+
+/** Whether `token` is still accepted by the server (no exceptions thrown for a plain 401). */
+export async function checkToken(token: string): Promise<boolean> {
+  const res = await fetch(`${BASE_URL}/api/admin/check`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return res.ok;
 }

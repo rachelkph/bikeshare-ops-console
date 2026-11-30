@@ -4,7 +4,7 @@
 import { useEffect } from "react";
 import type { Alert, Station } from "../api";
 import { GROUP_ORDER, KIND_LABEL, openDuration } from "./model";
-import StationDetail from "./StationDetail";
+import StationDetail, { type DemoAck } from "./StationDetail";
 
 interface Props {
   alerts: Alert[];
@@ -14,6 +14,14 @@ interface Props {
   now: string;
   /** The live poll time, passed through to the expanded detail's chart. */
   polledAt?: string | null;
+  /** The admin bearer token; null means a visitor — acknowledging stays local. */
+  token?: string | null;
+  /** Demo acks recorded so far, keyed by alert id. */
+  demoAcks?: Map<number, DemoAck>;
+  /** Records a demo ack for an alert in the parent's (OperatorView's) state. */
+  onDemoAck?: (alertId: number, note: string) => void;
+  /** Called when the server says the admin token is no longer valid. */
+  onExpire?: () => void;
 }
 
 export default function AlertList({
@@ -23,6 +31,10 @@ export default function AlertList({
   onSelect,
   now,
   polledAt = null,
+  token = null,
+  demoAcks,
+  onDemoAck,
+  onExpire,
 }: Props) {
   // A map click can select a row that is scrolled out of view.
   useEffect(() => {
@@ -80,6 +92,10 @@ export default function AlertList({
                           now={now}
                           polledAt={polledAt}
                           showName={false}
+                          token={token}
+                          demoAck={demoAcks?.get(alert.id) ?? null}
+                          onDemoAck={onDemoAck}
+                          onExpire={onExpire}
                         />
                       </div>
                     ) : null}

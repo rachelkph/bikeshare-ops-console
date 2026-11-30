@@ -1,7 +1,7 @@
 // Pure view-model helpers for the Operator tab: filtering by the count-strip
 // state, picking a station's top alert, grouping, and display strings.
 
-import type { Alert, State, Station } from "../api";
+import { HttpError, type Alert, type State, type Station } from "../api";
 import { sortAlerts } from "../format";
 
 /** Alerts whose kind equals `filter` (every alert when null). */
@@ -40,12 +40,11 @@ export function openDuration(openedAt: string, now: string): string {
 }
 
 /**
- * Inline message for a failed acknowledge. `postAck` throws
- * `Error("POST … failed: <status>")`; a 409 means the alert closed
- * between render and click.
+ * Inline message for a failed acknowledge. `postAck` throws `HttpError`;
+ * a 409 means the alert closed between render and click.
  */
 export function ackErrorMessage(err: unknown): string {
-  if (err instanceof Error && /failed: 409$/.test(err.message)) {
+  if (err instanceof HttpError && err.status === 409) {
     return "This alert already closed.";
   }
   return "Couldn't acknowledge — try again.";

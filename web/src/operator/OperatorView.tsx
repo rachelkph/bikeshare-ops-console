@@ -5,12 +5,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Alert, State, Station } from "../api";
+import { useAdmin } from "../auth";
 import { ago, countByState, sortAlerts } from "../format";
 import { useLive } from "../live";
 import AlertList from "./AlertList";
 import CountStrip from "./CountStrip";
 import { filterAlerts, filterStations, hasFeedStale, topAlertFor } from "./model";
-import StationDetail from "./StationDetail";
+import StationDetail, { type DemoAck } from "./StationDetail";
 import StationMap from "./StationMap";
 
 const TICK_MS = 15_000;
@@ -44,10 +45,26 @@ const NONE: Selection = { stationId: null, alertId: null };
 
 export default function OperatorView() {
   const { state, connected } = useLive();
+  const { token, expire } = useAdmin();
   useTick(TICK_MS);
   const now = new Date().toISOString();
   const [filter, setFilter] = useState<State | null>(null);
   const [selection, setSelection] = useState<Selection>(NONE);
+  // Visitor acknowledgments never reach the server; recorded here, keyed by
+  // alert id, so they stick even once a later poll brings the same alert
+  // back with acknowledged_at still null. Reset on reload.
+  const [demoAcks, setDemoAcks] = useState<Map<number, DemoAck>>(new Map());
+
+  const recordDemoAck = useCallback(
+    (alertId: number, note: string) => {
+      setDemoAcks((current) => {
+        const next = new Map(current);
+        next.set(alertId, { acknowledgedAt: now, note });
+        return next;
+      });
+    },
+    [now],
+  );
 
   const counts = useMemo(() => countByState(state.stations), [state.stations]);
   const sortedAlerts = useMemo(() => sortAlerts(state.alerts), [state.alerts]);
@@ -176,6 +193,10 @@ export default function OperatorView() {
                 alert={cardAlert}
                 now={now}
                 polledAt={state.polledAt}
+                token={token}
+                demoAck={cardAlert === null ? null : demoAcks.get(cardAlert.id) ?? null}
+                onDemoAck={recordDemoAck}
+                onExpire={expire}
               />
             </section>
           ) : null}
@@ -186,6 +207,10 @@ export default function OperatorView() {
             onSelect={selectAlert}
             now={now}
             polledAt={state.polledAt}
+            token={token}
+            demoAcks={demoAcks}
+            onDemoAck={recordDemoAck}
+            onExpire={expire}
           />
         </div>
       </aside>

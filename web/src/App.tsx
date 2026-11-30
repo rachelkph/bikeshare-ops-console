@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import AdminLogin from "./admin/AdminLogin";
+import { useAdmin } from "./auth";
 import OperatorView from "./operator/OperatorView";
 import PlannerView from "./planner/PlannerView";
 import { type Theme, toggleTheme, useTheme } from "./theme";
@@ -68,9 +70,10 @@ function ThemeIcon({ theme }: { theme: Theme }) {
 export default function App() {
   const route = useHashRoute();
   const theme = useTheme();
-  // The sign-in dialog that reads this arrives with admin login.
-  const [, setLoginOpen] = useState(false);
+  const { token, signIn, signOut } = useAdmin();
+  const [loginOpen, setLoginOpen] = useState(false);
   const onAdminClick = useCallback(() => setLoginOpen(true), []);
+  const closeLogin = useCallback(() => setLoginOpen(false), []);
 
   // React owns the attribute, so the CSS theme and anything reading
   // useTheme() (the map, the toggle) can't drift apart.
@@ -96,6 +99,14 @@ export default function App() {
             </a>
           ))}
         </nav>
+        {token !== null ? (
+          <div className="admin-chip">
+            <span>Signed in as admin</span>
+            <button type="button" className="admin-signout" onClick={signOut}>
+              Sign out
+            </button>
+          </div>
+        ) : null}
         <button
           type="button"
           className="icon-button theme-toggle"
@@ -128,6 +139,7 @@ export default function App() {
           Admin
         </button>
       </footer>
+      {loginOpen ? <AdminLogin onClose={closeLogin} onSignIn={signIn} /> : null}
     </>
   );
 }

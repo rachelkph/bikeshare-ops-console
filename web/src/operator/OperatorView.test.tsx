@@ -4,6 +4,10 @@ import OperatorView from "./OperatorView";
 import { Map as FakeMap } from "../test/maplibre-mock";
 import { NOW, makeAlert, makeStation } from "../test/fixtures";
 import type { LiveState } from "../live";
+import * as api from "../api";
+
+// Mirrors OperatorView's own re-render tick (not exported).
+const TICK_MS = 15_000;
 
 const live: { state: LiveState; connected: boolean } = {
   state: {
@@ -22,6 +26,8 @@ vi.mock("../api", () => ({
   getHistory: vi.fn(() => new Promise(() => {})),
   postAck: vi.fn(),
 }));
+
+const postAck = vi.mocked(api.postAck);
 
 function setLive(state: Partial<LiveState>, connected = true) {
   live.state = {
@@ -201,6 +207,30 @@ test("clicking the selected row again collapses it", () => {
   expect(row).toHaveAttribute("aria-expanded", "true");
   fireEvent.click(row);
   expect(row).toHaveAttribute("aria-expanded", "false");
+});
+
+test("a demo ack sticks even once a later poll re-delivers the same unacknowledged alert", () => {
+  setLive({ stations, alerts });
+  render(<OperatorView />);
+
+  fireEvent.click(screen.getByRole("button", { name: /w 4 st/i }));
+  fireEvent.change(screen.getByLabelText("Note"), { target: { value: "truck en route" } });
+  fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+
+  expect(screen.getByText("Acknowledged just now")).toBeInTheDocument();
+  expect(screen.getByText("Demo: your acknowledgments aren't saved")).toBeInTheDocument();
+  expect(postAck).not.toHaveBeenCalled();
+
+  // A later poll re-delivers the same alert, still open server-side (a
+  // fresh object, acknowledged_at still null) — the demo ack must stick.
+  setLive({ stations, alerts: alerts.map((a) => ({ ...a })) });
+  act(() => {
+    vi.advanceTimersByTime(TICK_MS);
+  });
+
+  expect(screen.getByText("Acknowledged just now")).toBeInTheDocument();
+  expect(screen.getByText("Demo: your acknowledgments aren't saved")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Acknowledge" })).toBeNull();
 });
 
 test("clicking an alert row flies the map to its station", () => {

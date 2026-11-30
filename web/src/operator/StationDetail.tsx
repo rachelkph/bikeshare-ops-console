@@ -2,10 +2,16 @@
 // 6 h chart, and (when it has an open alert) a note box with Acknowledge.
 
 import { useEffect, useRef, useState } from "react";
-import { getHistory, postAck, type Alert, type HistoryPoint, type Station } from "../api";
+import { HttpError, getHistory, postAck, type Alert, type HistoryPoint, type Station } from "../api";
 import { ago } from "../format";
 import { ackErrorMessage } from "./model";
 import Sparkline from "./Sparkline";
+
+/** A visitor's local-only acknowledgment: never sent to the server. */
+export interface DemoAck {
+  acknowledgedAt: string;
+  note: string;
+}
 
 type HistoryState =
   | { status: "loading" }
@@ -50,9 +56,17 @@ function useHistory(stationId: string | null, polledAt: string | null): HistoryS
 interface AckProps {
   alert: Alert;
   now: string;
+  /** The admin bearer token; null means a visitor — acknowledging stays local. */
+  token: string | null;
+  /** This alert's demo ack, if a visitor already acknowledged it locally. */
+  demoAck: DemoAck | null;
+  /** Records a demo ack for this alert in the parent's (OperatorView's) state. */
+  onDemoAck: (alertId: number, note: string) => void;
+  /** Called when the server says the admin token is no longer valid. */
+  onExpire: () => void;
 }
 
-function AckControls({ alert, now }: AckProps) {
+function AckControls({ alert, now, token, demoAck, onDemoAck, onExpire }: AckProps) {
   const [note, setNote] = useState("");
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,13 +83,36 @@ function AckControls({ alert, now }: AckProps) {
     );
   }
 
+  // A demo ack never reaches the server, but it sticks locally until reload,
+  // even once a later poll brings back the same still-open alert.
+  if (demoAck !== null) {
+    return (
+      <div className="ack-done">
+        <p>Acknowledged {ago(demoAck.acknowledgedAt, now)}</p>
+        {demoAck.note ? <p className="ack-note">{demoAck.note}</p> : null}
+        <p className="muted">Demo: your acknowledgments aren't saved</p>
+      </div>
+    );
+  }
+
   async function submit() {
     setPosting(true);
     setError(null);
+    if (token === null) {
+      // Visitor, not signed in: acknowledge locally only.
+      onDemoAck(alert.id, note);
+      setPosting(false);
+      return;
+    }
     try {
-      setResult(await postAck(alert.id, note));
+      setResult(await postAck(alert.id, note, token));
     } catch (err) {
-      setError(ackErrorMessage(err));
+      if (err instanceof HttpError && err.status === 401) {
+        onExpire();
+        setError("Session expired — sign in again");
+      } else {
+        setError(ackErrorMessage(err));
+      }
     } finally {
       setPosting(false);
     }
@@ -124,6 +161,14 @@ interface Props {
   polledAt?: string | null;
   /** Off inside an alert row, whose button already names the station. */
   showName?: boolean;
+  /** The admin bearer token; null (the default) means a visitor — demo mode. */
+  token?: string | null;
+  /** This alert's demo ack, if a visitor already acknowledged it locally. */
+  demoAck?: DemoAck | null;
+  /** Records a demo ack for `alert.id` in the parent's state. */
+  onDemoAck?: (alertId: number, note: string) => void;
+  /** Called when the server says the admin token is no longer valid. */
+  onExpire?: () => void;
 }
 
 export default function StationDetail({
@@ -132,6 +177,10 @@ export default function StationDetail({
   now,
   polledAt = null,
   showName = true,
+  token = null,
+  demoAck = null,
+  onDemoAck = () => {},
+  onExpire = () => {},
 }: Props) {
   const history = useHistory(station?.station_id ?? null, polledAt);
 
@@ -176,7 +225,17 @@ export default function StationDetail({
           </div>
         </>
       ) : null}
-      {alert !== null ? <AckControls key={alert.id} alert={alert} now={now} /> : null}
+      {alert !== null ? (
+        <AckControls
+          key={alert.id}
+          alert={alert}
+          now={now}
+          token={token}
+          demoAck={demoAck}
+          onDemoAck={onDemoAck}
+          onExpire={onExpire}
+        />
+      ) : null}
     </div>
   );
 }

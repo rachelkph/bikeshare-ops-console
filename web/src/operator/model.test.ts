@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { HttpError } from "../api";
 import {
   GROUP_ORDER,
   ackErrorMessage,
@@ -73,12 +74,10 @@ test("GROUP_ORDER puts the whole-feed alert first, then empty, full, draining, s
 });
 
 test("ackErrorMessage distinguishes 409 from other failures", () => {
-  expect(ackErrorMessage(new Error("POST /api/exceptions/7/ack failed: 409"))).toBe(
+  expect(ackErrorMessage(new HttpError(409, "Alert already closed"))).toBe(
     "This alert already closed.",
   );
-  expect(ackErrorMessage(new Error("POST /api/exceptions/7/ack failed: 500"))).toBe(
-    "Couldn't acknowledge — try again.",
-  );
+  expect(ackErrorMessage(new HttpError(500))).toBe("Couldn't acknowledge — try again.");
   expect(ackErrorMessage(new TypeError("Failed to fetch"))).toBe(
     "Couldn't acknowledge — try again.",
   );
