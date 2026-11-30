@@ -96,7 +96,8 @@ export function mergeSnapshot(
   };
 }
 
-function wsUrl(): string {
+/** Derives the `/api/ws` WebSocket URL from `VITE_API_BASE` (https -> wss, http -> ws). */
+export function wsUrl(): string {
   const base = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
   if (base) {
     const resolved = new URL("/api/ws", base);
