@@ -94,6 +94,11 @@ export default function StationMap({
   flyPaddingRef.current = flyPadding;
   // Set once the basemap URL has failed and the blank style stands in.
   const fellBackRef = useRef(false);
+  // Set once the current style finishes loading; reset right before a new
+  // style is requested (theme change) so a failure in *that* style can
+  // still trigger the blank-fallback path below, instead of being ignored
+  // because an earlier style once loaded successfully.
+  const styleLoadedRef = useRef(false);
 
   useEffect(() => {
     if (containerRef.current === null) {
@@ -108,10 +113,8 @@ export default function StationMap({
     mapRef.current = map;
     map.addControl(new NavigationControl({ showCompass: false }), "top-right");
 
-    let styleLoaded = false;
-
     const addStationLayer = () => {
-      styleLoaded = true;
+      styleLoadedRef.current = true;
       if (map.getSource(SOURCE) === undefined) {
         map.addSource(SOURCE, { type: "geojson", data: dataRef.current });
       }
@@ -135,7 +138,7 @@ export default function StationMap({
     map.on("error", () => {
       // Only a failure before the style ever loaded means the basemap is
       // unusable; later errors (a missing tile) leave the map working.
-      if (styleLoaded || fellBackRef.current) {
+      if (styleLoadedRef.current || fellBackRef.current) {
         return;
       }
       fellBackRef.current = true;
@@ -176,6 +179,9 @@ export default function StationMap({
     }
     shownTheme.current = theme;
     if (!fellBackRef.current) {
+      // Reset so a failure in this new style (rather than the one that just
+      // loaded fine) re-triggers the blank-fallback path above.
+      styleLoadedRef.current = false;
       map.setStyle(STYLE_URLS[theme], { diff: false });
       return;
     }

@@ -150,6 +150,27 @@ test("theme change swaps the basemap without recreating the map", () => {
   });
 });
 
+test("a basemap failure after a theme toggle falls back to the blank style, then re-adds dots", () => {
+  render(<StationMap stations={stations} selectedStationId={null} onSelect={() => {}} />);
+  const map = lastMap();
+  map.emit("style.load");
+  expect(map.getLayer("stations")).toBeDefined();
+
+  act(() => toggleTheme());
+  expect(map.styleCalls).toHaveLength(1);
+
+  // The new (dark) style fails before it ever loads -- the dots are gone
+  // until the fallback kicks in.
+  map.emit("error", { error: new Error("dark style fetch failed") });
+  expect(map.styleCalls).toHaveLength(2);
+  const style = map.style as { version: number; layers: { id: string; type: string }[] };
+  expect(style.version).toBe(8);
+  expect(style.layers[0]).toMatchObject({ id: "bg", type: "background" });
+
+  map.emit("style.load");
+  expect(map.getLayer("stations")).toBeDefined();
+});
+
 test("starts on the dark basemap when the theme is dark", () => {
   localStorage.setItem("ops-theme", "dark");
   render(<StationMap stations={stations} selectedStationId={null} onSelect={() => {}} />);
