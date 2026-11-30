@@ -22,6 +22,7 @@ import {
   buildFeatures,
   circleColorExpression,
   circleRadiusExpression,
+  circleSortKeyExpression,
   fallbackStyle,
   readStateColors,
   readToken,
@@ -123,6 +124,7 @@ export default function StationMap({
           id: LAYER,
           type: "circle",
           source: SOURCE,
+          layout: { "circle-sort-key": circleSortKeyExpression() },
           paint: {
             "circle-color": circleColorExpression(readStateColors()),
             "circle-radius": circleRadiusExpression(),

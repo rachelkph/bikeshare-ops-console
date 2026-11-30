@@ -3,6 +3,7 @@ import {
   buildFeatures,
   circleColorExpression,
   circleRadiusExpression,
+  circleSortKeyExpression,
   fallbackStyle,
 } from "./mapData";
 import { makeStation } from "../test/fixtures";
@@ -51,16 +52,22 @@ test("circleColorExpression maps every state to its token color", () => {
 });
 
 test("radius expression scales with zoom", () => {
-  // Quiet dots shrink to specks when zoomed out; alerting dots stay legible.
+  // Inactive dots shrink to specks when zoomed out; in-service dots stay legible.
   expect(circleRadiusExpression()).toEqual([
     "interpolate",
     ["linear"],
     ["zoom"],
     10,
-    ["match", ["get", "state"], ["ok", "inactive"], 1.6, 4.5],
+    ["match", ["get", "state"], "inactive", 1.6, 4.5],
     14,
-    ["match", ["get", "state"], ["ok", "inactive"], 4, 9],
+    ["match", ["get", "state"], "inactive", 4, 9],
   ]);
+});
+
+test("healthy stations are full size and draw beneath alerting ones", () => {
+  const radius = JSON.stringify(circleRadiusExpression());
+  expect(radius).not.toContain('"ok"');
+  expect(circleSortKeyExpression()).toEqual(["match", ["get", "state"], ["ok", "inactive"], 0, 1]);
 });
 
 test("fallbackStyle is a blank style with a solid background", () => {

@@ -58,7 +58,7 @@ export function circleRadiusExpression(): ExpressionSpecification {
   const bySize = (quiet: number, loud: number) => [
     "match",
     ["get", "state"],
-    ["ok", "inactive"],
+    "inactive",
     quiet,
     loud,
   ];
@@ -71,6 +71,11 @@ export function circleRadiusExpression(): ExpressionSpecification {
     14,
     bySize(4, 9),
   ] as unknown as ExpressionSpecification;
+}
+
+/** Healthy and inactive stations draw underneath the ones that need attention. */
+export function circleSortKeyExpression(): ExpressionSpecification {
+  return ["match", ["get", "state"], ["ok", "inactive"], 0, 1] as unknown as ExpressionSpecification;
 }
 
 export function fallbackStyle(background: string): StyleSpecification {

@@ -1,6 +1,6 @@
 /* Design system: map-first and monochrome. The UI stays black, white and
-   grey; color is reserved for station states that need a person. Healthy
-   stations recede to a neutral grey.
+   grey; color is reserved for station states. Healthy stations are green
+   and drawn beneath the ones that need a person.
 
    Light tokens live on :root, dark on :root[data-theme="dark"]. App sets
    data-theme from the theme store; StationMap reads the station tokens via
@@ -27,7 +27,7 @@
   --color-live: #12a150;
 
   /* Station states */
-  --color-ok: #8a8a8f;
+  --color-ok: #1f9d55;
   --color-empty: #e5391f;
   --color-full: #e8a10c;
   --color-draining: #f26b1d;
@@ -73,7 +73,7 @@
   --color-backdrop-dot: #2a2a2e;
   --color-live: #30c46a;
 
-  --color-ok: #8e8e95;
+  --color-ok: #34c46e;
   --color-empty: #ff5a3c;
   --color-full: #ffb320;
   --color-draining: #ff8a3d;
