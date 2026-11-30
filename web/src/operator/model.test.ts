@@ -1,5 +1,13 @@
 import { describe, expect, test } from "vitest";
-import { ackErrorMessage, filterAlerts, filterStations, hasFeedStale, openFor, topAlertFor } from "./model";
+import {
+  GROUP_ORDER,
+  ackErrorMessage,
+  filterAlerts,
+  filterStations,
+  hasFeedStale,
+  openDuration,
+  topAlertFor,
+} from "./model";
 import { NOW, makeAlert, makeStation } from "../test/fixtures";
 
 describe("filterAlerts / filterStations", () => {
@@ -45,16 +53,23 @@ test("hasFeedStale", () => {
   expect(hasFeedStale([makeAlert({ kind: "feed_stale", station_id: null })])).toBe(true);
 });
 
-describe("openFor", () => {
+describe("openDuration", () => {
   test("minutes", () => {
-    expect(openFor("2026-11-28T11:48:00.000Z", NOW)).toBe("open 12 min");
+    expect(openDuration("2026-11-28T11:48:00.000Z", NOW)).toBe("12 min");
   });
   test("under a minute", () => {
-    expect(openFor("2026-11-28T11:59:40.000Z", NOW)).toBe("open <1 min");
+    expect(openDuration("2026-11-28T11:59:40.000Z", NOW)).toBe("<1 min");
   });
   test("hours and minutes", () => {
-    expect(openFor("2026-11-28T09:55:00.000Z", NOW)).toBe("open 2 h 5 min");
+    expect(openDuration("2026-11-28T09:55:00.000Z", NOW)).toBe("2 h 5 min");
   });
+  test("whole hours drop the minutes", () => {
+    expect(openDuration("2026-11-28T09:00:00.000Z", NOW)).toBe("3 h");
+  });
+});
+
+test("GROUP_ORDER puts the whole-feed alert first, then empty, full, draining, stale", () => {
+  expect(GROUP_ORDER).toEqual(["feed_stale", "empty", "full", "draining", "stale"]);
 });
 
 test("ackErrorMessage distinguishes 409 from other failures", () => {

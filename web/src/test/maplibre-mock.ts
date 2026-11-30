@@ -1,6 +1,7 @@
 // A stand-in for maplibre-gl under Vitest: jsdom has no WebGL, so the real
 // Map cannot construct. This fake records what StationMap asks of it
-// (sources, layers, style swaps, handlers) and lets tests fire events.
+// (sources, layers, style swaps, camera moves, handlers) and lets tests fire
+// events.
 
 type Handler = (event?: unknown) => void;
 
@@ -21,10 +22,16 @@ export class Map {
   paint: { layer: string; prop: string; value: unknown }[] = [];
   removed = false;
   canvas = { style: { cursor: "" } };
+  /** Every setStyle call, in order, with its options. */
+  styleCalls: { style: unknown; options: unknown }[] = [];
+  /** Every flyTo call's options, in order. */
+  flyToCalls: Record<string, unknown>[] = [];
+  zoom: number;
 
   constructor(options: Record<string, unknown>) {
     this.options = options;
     this.style = options.style;
+    this.zoom = typeof options.zoom === "number" ? options.zoom : 0;
     Map.instances.push(this);
   }
 
@@ -77,10 +84,23 @@ export class Map {
     this.paint.push({ layer, prop, value });
   }
 
-  setStyle(style: unknown): void {
+  setStyle(style: unknown, options?: unknown): void {
+    this.styleCalls.push({ style, options });
     this.style = style;
     this.sources.clear();
     this.layers = [];
+  }
+
+  getZoom(): number {
+    return this.zoom;
+  }
+
+  flyTo(options: Record<string, unknown>): this {
+    this.flyToCalls.push(options);
+    if (typeof options.zoom === "number") {
+      this.zoom = options.zoom;
+    }
+    return this;
   }
 
   getCanvas(): { style: { cursor: string } } {

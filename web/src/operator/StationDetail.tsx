@@ -1,5 +1,5 @@
-// Why a station needs help: reason, counts, data age, a 6 h chart, and
-// (when it has an open alert) a note box with Acknowledge.
+// Why a station needs help: the server's reason, stat boxes, data age, a
+// 6 h chart, and (when it has an open alert) a note box with Acknowledge.
 
 import { useEffect, useRef, useState } from "react";
 import { getHistory, postAck, type Alert, type HistoryPoint, type Station } from "../api";
@@ -90,25 +90,28 @@ function AckControls({ alert, now }: AckProps) {
         void submit();
       }}
     >
-      <label htmlFor={noteId}>Note</label>
-      <textarea
-        id={noteId}
-        maxLength={500}
-        rows={2}
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
-        placeholder="Optional — e.g. truck en route"
-      />
+      <label htmlFor={noteId} className="visually-hidden">
+        Note
+      </label>
       <div className="ack-actions">
-        <button type="submit" className="ack-button" disabled={posting}>
+        <input
+          id={noteId}
+          className="ack-input"
+          maxLength={500}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="Add a note (optional)"
+          autoComplete="off"
+        />
+        <button type="submit" className="btn btn--primary ack-button" disabled={posting}>
           Acknowledge
         </button>
-        {error !== null ? (
-          <span className="ack-error" role="status">
-            {error}
-          </span>
-        ) : null}
       </div>
+      {error !== null ? (
+        <p className="ack-error" role="status">
+          {error}
+        </p>
+      ) : null}
     </form>
   );
 }
@@ -140,13 +143,27 @@ export default function StationDetail({
       <p className="detail-reason">{alert !== null ? alert.reason : "No open alerts."}</p>
       {station !== null ? (
         <>
-          <p className="detail-counts">
-            {`bikes ${station.bikes} · e-bikes ${station.ebikes} · docks ${station.docks} of ${station.capacity}`}
-          </p>
+          <ul className="detail-stats" aria-label="Station counts">
+            <li>
+              <span className="detail-stat-label">Bikes</span>
+              <span className="detail-stat-value">{station.bikes}</span>
+            </li>
+            <li>
+              <span className="detail-stat-label">E-bikes</span>
+              <span className="detail-stat-value">{station.ebikes}</span>
+            </li>
+            <li>
+              <span className="detail-stat-label">Docks</span>
+              <span className="detail-stat-value">
+                {station.docks}
+                <span className="detail-stat-of">/{station.capacity}</span>
+              </span>
+            </li>
+          </ul>
           <p className="detail-age muted">
             {station.last_reported === null
-              ? "never reported"
-              : `reported ${ago(station.last_reported, now)}`}
+              ? "Never reported"
+              : `Reported ${ago(station.last_reported, now)} · last 6 h`}
           </p>
           <div className="detail-chart">
             {history === null || history.status === "loading" ? (

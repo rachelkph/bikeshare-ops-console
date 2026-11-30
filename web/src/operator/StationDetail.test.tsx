@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import StationDetail from "./StationDetail";
 import { NOW, makeAlert, makeStation } from "../test/fixtures";
@@ -28,16 +28,50 @@ afterEach(() => {
 
 const station = makeStation({ bikes: 0, ebikes: 0, docks: 20, capacity: 20, state: "empty" });
 
-test("shows reason, counts, data age and the 6 h chart", async () => {
-  render(<StationDetail station={station} alert={makeAlert()} now={NOW} />);
-  expect(screen.getByText("0 bikes for 12 min while renting")).toBeInTheDocument();
-  expect(screen.getByText("bikes 0 · e-bikes 0 · docks 20 of 20")).toBeInTheDocument();
-  expect(screen.getByText(/reported 2 min ago/)).toBeInTheDocument();
+test("shows the server's reason as-is, data age and the 6 h chart", async () => {
+  render(
+    <StationDetail
+      station={station}
+      alert={makeAlert({ reason: "0 bikes for 14 h 36 min while renting" })}
+      now={NOW}
+    />,
+  );
+  expect(screen.getByText("0 bikes for 14 h 36 min while renting")).toBeInTheDocument();
+  expect(screen.getByText("Reported 2 min ago · last 6 h")).toBeInTheDocument();
   expect(screen.getByText("loading…")).toBeInTheDocument();
   expect(
     await screen.findByRole("img", { name: "Bikes over the last 6 hours: 8 → 0" }),
   ).toBeInTheDocument();
   expect(getHistory).toHaveBeenCalledWith("A1", 6);
+});
+
+test("detail shows three stat boxes", async () => {
+  render(
+    <StationDetail
+      station={makeStation({ bikes: 3, ebikes: 1, docks: 16, capacity: 19 })}
+      alert={makeAlert()}
+      now={NOW}
+    />,
+  );
+  const stats = screen.getByRole("list", { name: "Station counts" });
+  const boxes = within(stats).getAllByRole("listitem");
+  expect(boxes.map((b) => b.textContent)).toEqual(["Bikes3", "E-bikes1", "Docks16/19"]);
+  await screen.findByRole("img");
+});
+
+test("a station that never reported says so", async () => {
+  render(<StationDetail station={makeStation({ last_reported: null })} alert={null} now={NOW} />);
+  expect(screen.getByText("Never reported")).toBeInTheDocument();
+  await screen.findByRole("img");
+});
+
+test("note input and Acknowledge share one row", async () => {
+  render(<StationDetail station={station} alert={makeAlert()} now={NOW} />);
+  const note = screen.getByLabelText("Note");
+  expect(note.tagName).toBe("INPUT");
+  const button = screen.getByRole("button", { name: "Acknowledge" });
+  expect(note.parentElement).toBe(button.parentElement);
+  await screen.findByRole("img");
 });
 
 test("history failure shows a plain error line", async () => {

@@ -50,8 +50,27 @@ export function circleColorExpression(colors: StateColors): ExpressionSpecificat
   return ["match", ["get", "state"], ...pairs, colors.inactive] as unknown as ExpressionSpecification;
 }
 
+/**
+ * Dot size by zoom. Zoomed out, quiet stations shrink to specks so the
+ * alerting ones stand out; zoomed in, both grow to tap-friendly sizes.
+ */
 export function circleRadiusExpression(): ExpressionSpecification {
-  return ["match", ["get", "state"], ["ok", "inactive"], 4, 7];
+  const bySize = (quiet: number, loud: number) => [
+    "match",
+    ["get", "state"],
+    ["ok", "inactive"],
+    quiet,
+    loud,
+  ];
+  return [
+    "interpolate",
+    ["linear"],
+    ["zoom"],
+    10,
+    bySize(1.6, 4.5),
+    14,
+    bySize(4, 9),
+  ] as unknown as ExpressionSpecification;
 }
 
 export function fallbackStyle(background: string): StyleSpecification {

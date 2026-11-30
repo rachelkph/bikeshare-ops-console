@@ -19,7 +19,7 @@ interface Props {
 
 export default function CountStrip({ counts, filter, onToggle }: Props) {
   return (
-    <section className="count-strip" aria-label="Stations by state">
+    <section className="panel count-strip" aria-label="Stations by state">
       <div className="count-tiles">
         {TILES.map(({ state, label }) => (
           <button

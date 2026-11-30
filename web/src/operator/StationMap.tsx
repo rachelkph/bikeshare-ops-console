@@ -1,9 +1,10 @@
 // MapLibre map of every station, one circle layer colored by state.
 //
 // The map is created once per mount; each state change only calls
-// `setData` on the one GeoJSON source. If the basemap style fails to load,
-// it falls back to a blank style with a solid background so dots still
-// render.
+// `setData` on the one GeoJSON source. The basemap follows the light/dark
+// theme via setStyle, and selecting a station glides the camera to it. If
+// the basemap style fails to load, it falls back to a blank style with a
+// solid background so dots still render.
 
 import { useEffect, useMemo, useRef } from "react";
 import { Map as MapLibreMap, NavigationControl, setWorkerUrl, type GeoJSONSource } from "maplibre-gl";
@@ -16,6 +17,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 
 setWorkerUrl(workerUrl);
 import type { Station } from "../api";
+import { useTheme, type Theme } from "../theme";
 import {
   buildFeatures,
   circleColorExpression,
@@ -26,13 +28,29 @@ import {
   type StationFeatureCollection,
 } from "./mapData";
 
-const STYLE_URL: string =
-  (import.meta.env.VITE_MAP_STYLE_URL as string | undefined) ??
-  "https://tiles.openfreemap.org/styles/positron";
+const STYLE_URLS: Record<Theme, string> = {
+  light:
+    (import.meta.env.VITE_MAP_STYLE_URL as string | undefined) ??
+    "https://tiles.openfreemap.org/styles/positron",
+  dark:
+    (import.meta.env.VITE_MAP_STYLE_URL_DARK as string | undefined) ??
+    "https://tiles.openfreemap.org/styles/dark",
+};
 const CENTER: [number, number] = [-73.97, 40.73];
 const ZOOM = 11.5;
 const SOURCE = "stations";
 const LAYER = "stations";
+const FLY_ZOOM = 14;
+// Keeps the station clear of the floating panels (left column, right queue).
+const FLY_PADDING = { top: 40, bottom: 40, left: 360, right: 420 };
+// Below this width the panels stack under the map instead of covering it.
+const NARROW_QUERY = "(max-width: 899px)";
+const NARROW_PADDING = { top: 40, bottom: 40, left: 40, right: 40 };
+
+function flyPadding() {
+  const narrow = typeof window.matchMedia === "function" && window.matchMedia(NARROW_QUERY).matches;
+  return narrow ? NARROW_PADDING : FLY_PADDING;
+}
 
 interface Props {
   stations: Station[];
@@ -41,6 +59,7 @@ interface Props {
 }
 
 export default function StationMap({ stations, selectedStationId, onSelect }: Props) {
+  const theme = useTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const data = useMemo(
@@ -52,6 +71,12 @@ export default function StationMap({ stations, selectedStationId, onSelect }: Pr
   dataRef.current = data;
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const stationsRef = useRef(stations);
+  stationsRef.current = stations;
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  // Set once the basemap URL has failed and the blank style stands in.
+  const fellBackRef = useRef(false);
 
   useEffect(() => {
     if (containerRef.current === null) {
@@ -59,7 +84,7 @@ export default function StationMap({ stations, selectedStationId, onSelect }: Pr
     }
     const map = new MapLibreMap({
       container: containerRef.current,
-      style: STYLE_URL,
+      style: STYLE_URLS[themeRef.current],
       center: CENTER,
       zoom: ZOOM,
     });
@@ -67,7 +92,6 @@ export default function StationMap({ stations, selectedStationId, onSelect }: Pr
     map.addControl(new NavigationControl({ showCompass: false }), "top-right");
 
     let styleLoaded = false;
-    let fellBack = false;
 
     const addStationLayer = () => {
       styleLoaded = true;
@@ -94,10 +118,10 @@ export default function StationMap({ stations, selectedStationId, onSelect }: Pr
     map.on("error", () => {
       // Only a failure before the style ever loaded means the basemap is
       // unusable; later errors (a missing tile) leave the map working.
-      if (styleLoaded || fellBack) {
+      if (styleLoaded || fellBackRef.current) {
         return;
       }
-      fellBack = true;
+      fellBackRef.current = true;
       map.setStyle(fallbackStyle(readToken("--color-map-bg")));
     });
     map.on("click", LAYER, (e) => {
@@ -113,19 +137,7 @@ export default function StationMap({ stations, selectedStationId, onSelect }: Pr
       map.getCanvas().style.cursor = "";
     });
 
-    // Re-read the tokens when the OS theme flips.
-    const media = typeof window.matchMedia === "function"
-      ? window.matchMedia("(prefers-color-scheme: dark)")
-      : null;
-    const onTheme = () => {
-      if (map.getLayer(LAYER) === undefined) return;
-      map.setPaintProperty(LAYER, "circle-color", circleColorExpression(readStateColors()));
-      map.setPaintProperty(LAYER, "circle-stroke-color", readToken("--color-dot-outline"));
-    };
-    media?.addEventListener("change", onTheme);
-
     return () => {
-      media?.removeEventListener("change", onTheme);
       map.remove();
       mapRef.current = null;
     };
@@ -135,6 +147,49 @@ export default function StationMap({ stations, selectedStationId, onSelect }: Pr
     const source = mapRef.current?.getSource(SOURCE) as GeoJSONSource | undefined;
     void source?.setData(data);
   }, [data]);
+
+  // Swap the basemap when the theme changes (the mount effect already used
+  // the current one). A full swap drops our layer; style.load re-adds it with
+  // colors read from the new theme's tokens.
+  const shownTheme = useRef(theme);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map === null || shownTheme.current === theme) {
+      return;
+    }
+    shownTheme.current = theme;
+    if (!fellBackRef.current) {
+      map.setStyle(STYLE_URLS[theme], { diff: false });
+      return;
+    }
+    // The basemap URL failed earlier: keep the blank style, recolored. App
+    // sets <html data-theme> in its own effect, which runs after this one,
+    // so read the background token once the effects have flushed.
+    queueMicrotask(() => {
+      if (mapRef.current === map) {
+        map.setStyle(fallbackStyle(readToken("--color-map-bg")), { diff: false });
+      }
+    });
+  }, [theme]);
+
+  // Glide to a newly selected station. Only the selection triggers this, so
+  // live updates for the same station leave the camera alone.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map === null || selectedStationId === null) {
+      return;
+    }
+    const station = stationsRef.current.find((s) => s.station_id === selectedStationId);
+    if (station === undefined) {
+      return;
+    }
+    map.flyTo({
+      center: [station.lon, station.lat],
+      zoom: Math.max(map.getZoom(), FLY_ZOOM),
+      padding: flyPadding(),
+      duration: 900,
+    });
+  }, [selectedStationId]);
 
   return <div ref={containerRef} className="station-map" role="region" aria-label="Station map" />;
 }

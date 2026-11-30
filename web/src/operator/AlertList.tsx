@@ -1,8 +1,9 @@
-// The ranked queue of open alerts; the selected row expands in place.
+// Open alerts grouped by kind (GROUP_ORDER), each group under a sticky
+// header with its count; the selected row expands in place.
 
 import { useEffect } from "react";
 import type { Alert, Station } from "../api";
-import { KIND_LABEL, openFor } from "./model";
+import { GROUP_ORDER, KIND_LABEL, openDuration } from "./model";
 import StationDetail from "./StationDetail";
 
 interface Props {
@@ -32,40 +33,63 @@ export default function AlertList({
   if (alerts.length === 0) {
     return <p className="alert-empty muted">No open alerts.</p>;
   }
+
+  // Alerts arrive ranked; each group keeps that order.
+  const groups = GROUP_ORDER.map((kind) => ({
+    kind,
+    items: alerts.filter((a) => a.kind === kind),
+  })).filter((g) => g.items.length > 0);
+
   return (
-    <ol className="alert-list" aria-label="Open alerts">
-      {alerts.map((alert) => {
-        const expanded = alert.id === selectedAlertId;
-        const station = alert.station_id === null ? null : (stationsById.get(alert.station_id) ?? null);
-        const detailId = `alert-detail-${alert.id}`;
+    <div className="alert-list">
+      {groups.map(({ kind, items }) => {
+        const headingId = `alert-group-${kind}`;
         return (
-          <li key={alert.id} className={`alert-item${expanded ? " alert-item--open" : ""}`}>
-            <button
-              type="button"
-              id={`alert-row-${alert.id}`}
-              className="alert-row"
-              aria-expanded={expanded}
-              aria-controls={expanded ? detailId : undefined}
-              onClick={() => onSelect(alert)}
-            >
-              <span className={`pill pill--${alert.kind}`}>{KIND_LABEL[alert.kind]}</span>
-              <span className="alert-name">{alert.name ?? "Whole feed"}</span>
-              <span className="alert-age muted">{openFor(alert.opened_at, now)}</span>
-            </button>
-            {expanded ? (
-              <div id={detailId}>
-                <StationDetail
-                  station={station}
-                  alert={alert}
-                  now={now}
-                  polledAt={polledAt}
-                  showName={false}
-                />
-              </div>
-            ) : null}
-          </li>
+          <section key={kind} className="alert-group" aria-labelledby={headingId}>
+            <h3 id={headingId} className="alert-group-title">
+              <span className={`kind-dot kind-dot--${kind}`} aria-hidden="true" />
+              {KIND_LABEL[kind]} <span className="alert-group-count">{items.length}</span>
+            </h3>
+            <ol className="alert-group-list">
+              {items.map((alert) => {
+                const expanded = alert.id === selectedAlertId;
+                const station =
+                  alert.station_id === null ? null : (stationsById.get(alert.station_id) ?? null);
+                const detailId = `alert-detail-${alert.id}`;
+                return (
+                  <li key={alert.id} className={`alert-item${expanded ? " alert-item--open" : ""}`}>
+                    <button
+                      type="button"
+                      id={`alert-row-${alert.id}`}
+                      className="alert-row"
+                      aria-expanded={expanded}
+                      aria-controls={expanded ? detailId : undefined}
+                      onClick={() => onSelect(alert)}
+                    >
+                      <span className={`kind-dot kind-dot--${alert.kind}`} aria-hidden="true" />
+                      {/* The dot is decorative; name the kind for screen readers. */}
+                      <span className="visually-hidden">{KIND_LABEL[alert.kind]}: </span>
+                      <span className="alert-name">{alert.name ?? "Whole feed"}</span>
+                      <span className="alert-age">{openDuration(alert.opened_at, now)}</span>
+                    </button>
+                    {expanded ? (
+                      <div id={detailId}>
+                        <StationDetail
+                          station={station}
+                          alert={alert}
+                          now={now}
+                          polledAt={polledAt}
+                          showName={false}
+                        />
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
         );
       })}
-    </ol>
+    </div>
   );
 }

@@ -66,8 +66,10 @@ test("Loading… before the first load", () => {
     staleAfterMinutes: null,
   };
   render(<OperatorView />);
-  expect(screen.getByRole("heading", { name: "Operator" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Fleet status" })).toBeInTheDocument();
   expect(screen.getByText("Loading…")).toBeInTheDocument();
+  // The map is up from the start, so it doesn't pop in once data arrives.
+  expect(screen.getByRole("region", { name: "Station map" })).toBeInTheDocument();
 });
 
 test("Waiting for first poll when polledAt is null", () => {
@@ -76,11 +78,30 @@ test("Waiting for first poll when polledAt is null", () => {
   expect(screen.getByText(/waiting for first poll/i)).toBeInTheDocument();
 });
 
-test("header shows data age and reconnecting when disconnected", () => {
+test("status card shows live data age and the station total", () => {
+  setLive({ stations, alerts });
+  render(<OperatorView />);
+  expect(screen.getByText("Live · updated 3 min ago")).toBeInTheDocument();
+  expect(screen.queryByText("reconnecting…")).toBeNull();
+  expect(screen.getByText("3")).toHaveClass("op-total-value");
+  expect(screen.getByText("stations monitored")).toBeInTheDocument();
+});
+
+test("status card drops Live and shows reconnecting when disconnected", () => {
   setLive({ stations, alerts }, false);
   render(<OperatorView />);
-  expect(screen.getByText("updated 3 min ago")).toBeInTheDocument();
+  expect(screen.getByText("Updated 3 min ago")).toBeInTheDocument();
+  expect(screen.queryByText(/live/i)).toBeNull();
   expect(screen.getByText("reconnecting…")).toBeInTheDocument();
+});
+
+test("Needs attention panel shows a count badge of the visible alerts", () => {
+  setLive({ stations, alerts });
+  render(<OperatorView />);
+  const queue = screen.getByRole("complementary", { name: /needs attention/i });
+  expect(within(queue).getByRole("heading", { name: "Needs attention 2" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /full\s*1/i }));
+  expect(within(queue).getByRole("heading", { name: "Needs attention 1" })).toBeInTheDocument();
 });
 
 test("Feed not updating banner when a feed_stale alert is open", () => {
@@ -129,7 +150,7 @@ test("no Data not updating banner within the threshold", () => {
 test("a tile filters the list and the map; clicking again clears it", () => {
   setLive({ stations, alerts });
   render(<OperatorView />);
-  const list = screen.getByRole("list", { name: "Open alerts" });
+  const list = screen.getByRole("complementary", { name: /needs attention/i });
   expect(within(list).getAllByRole("button")).toHaveLength(2);
 
   act(() => {
@@ -180,4 +201,14 @@ test("clicking the selected row again collapses it", () => {
   expect(row).toHaveAttribute("aria-expanded", "true");
   fireEvent.click(row);
   expect(row).toHaveAttribute("aria-expanded", "false");
+});
+
+test("clicking an alert row flies the map to its station", () => {
+  setLive({ stations, alerts });
+  render(<OperatorView />);
+  const map = FakeMap.instances[0];
+  act(() => map.emit("style.load"));
+  fireEvent.click(screen.getByRole("button", { name: /broadway/i }));
+  expect(map.flyToCalls).toHaveLength(1);
+  expect(map.flyToCalls[0]).toMatchObject({ center: [stations[1].lon, stations[1].lat] });
 });

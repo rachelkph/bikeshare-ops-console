@@ -50,13 +50,16 @@ test("circleColorExpression maps every state to its token color", () => {
   ]);
 });
 
-test("circleRadiusExpression: 4 for ok/inactive, 7 for alerting", () => {
+test("radius expression scales with zoom", () => {
+  // Quiet dots shrink to specks when zoomed out; alerting dots stay legible.
   expect(circleRadiusExpression()).toEqual([
-    "match",
-    ["get", "state"],
-    ["ok", "inactive"],
-    4,
-    7,
+    "interpolate",
+    ["linear"],
+    ["zoom"],
+    10,
+    ["match", ["get", "state"], ["ok", "inactive"], 1.6, 4.5],
+    14,
+    ["match", ["get", "state"], ["ok", "inactive"], 4, 9],
   ]);
 });
 

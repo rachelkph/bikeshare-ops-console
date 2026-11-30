@@ -1,11 +1,18 @@
-import { render } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { act, render } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Map as FakeMap } from "../test/maplibre-mock";
 import StationMap from "./StationMap";
 import { makeStation } from "../test/fixtures";
+import { circleRadiusExpression } from "./mapData";
+import { currentTheme, toggleTheme } from "../theme";
+
+beforeEach(() => {
+  localStorage.clear();
+});
 
 afterEach(() => {
   FakeMap.instances = [];
+  localStorage.clear();
 });
 
 const stations = [makeStation({ station_id: "A1", state: "empty" })];
@@ -25,7 +32,7 @@ test("creates one map centered on NYC and adds the station layer on style load",
   map.emit("style.load");
   expect(map.getLayer("stations")).toBeDefined();
   const layer = map.getLayer("stations") as unknown as { paint: Record<string, unknown> };
-  expect(layer.paint["circle-radius"]).toEqual(["match", ["get", "state"], ["ok", "inactive"], 4, 7]);
+  expect(layer.paint["circle-radius"]).toEqual(circleRadiusExpression());
   expect(layer.paint["circle-stroke-color"]).toBeDefined();
   const data = map.getSource("stations")!.data as { features: unknown[] };
   expect(data.features).toHaveLength(1);
@@ -82,4 +89,87 @@ test("points MapLibre at its bundled worker file before any map is created", asy
   const { workerUrlCalls } = await import("../test/maplibre-mock");
   expect(workerUrlCalls.length).toBeGreaterThan(0);
   expect(workerUrlCalls[0]).toMatch(/maplibre-gl-worker(-[\w-]+)?\.mjs/);
+});
+
+test("selecting a station flies the map to it", () => {
+  const two = [
+    makeStation({ station_id: "A1", lon: -73.97, lat: 40.73 }),
+    makeStation({ station_id: "B2", lon: -73.99, lat: 40.75 }),
+  ];
+  const { rerender } = render(
+    <StationMap stations={two} selectedStationId={null} onSelect={() => {}} />,
+  );
+  const map = lastMap();
+  map.emit("style.load");
+  expect(map.flyToCalls).toHaveLength(0);
+
+  rerender(<StationMap stations={two} selectedStationId="B2" onSelect={() => {}} />);
+  expect(map.flyToCalls).toEqual([
+    expect.objectContaining({
+      center: [-73.99, 40.75],
+      zoom: 14,
+      padding: { top: 40, bottom: 40, left: 360, right: 420 },
+      duration: 900,
+    }),
+  ]);
+
+  // Already zoomed in past 14: keep the closer zoom.
+  map.zoom = 16;
+  rerender(<StationMap stations={two} selectedStationId="A1" onSelect={() => {}} />);
+  expect(map.flyToCalls[1]).toMatchObject({ center: [-73.97, 40.73], zoom: 16 });
+
+  // A live update for the same selection doesn't move the camera again.
+  rerender(<StationMap stations={[...two]} selectedStationId="A1" onSelect={() => {}} />);
+  // An unknown station or clearing the selection doesn't move it either.
+  rerender(<StationMap stations={two} selectedStationId="Z9" onSelect={() => {}} />);
+  rerender(<StationMap stations={two} selectedStationId={null} onSelect={() => {}} />);
+  expect(map.flyToCalls).toHaveLength(2);
+});
+
+test("theme change swaps the basemap without recreating the map", () => {
+  render(<StationMap stations={stations} selectedStationId={null} onSelect={() => {}} />);
+  const map = lastMap();
+  map.emit("style.load");
+  expect(map.styleCalls).toHaveLength(0);
+  expect(currentTheme()).toBe("light");
+
+  act(() => toggleTheme());
+  expect(FakeMap.instances).toHaveLength(1);
+  expect(map.styleCalls).toEqual([
+    { style: "https://tiles.openfreemap.org/styles/dark", options: { diff: false } },
+  ]);
+  // The new style drops the station layer; style.load puts it back.
+  expect(map.getLayer("stations")).toBeUndefined();
+  map.emit("style.load");
+  expect(map.getLayer("stations")).toBeDefined();
+
+  act(() => toggleTheme());
+  expect(map.styleCalls[1]).toEqual({
+    style: "https://tiles.openfreemap.org/styles/positron",
+    options: { diff: false },
+  });
+});
+
+test("starts on the dark basemap when the theme is dark", () => {
+  localStorage.setItem("ops-theme", "dark");
+  render(<StationMap stations={stations} selectedStationId={null} onSelect={() => {}} />);
+  expect(lastMap().options.style).toBe("https://tiles.openfreemap.org/styles/dark");
+  expect(lastMap().styleCalls).toHaveLength(0);
+});
+
+test("after falling back to the blank style, a theme change keeps the blank style", async () => {
+  render(<StationMap stations={stations} selectedStationId={null} onSelect={() => {}} />);
+  const map = lastMap();
+  map.emit("error", { error: new Error("style fetch failed") });
+  map.emit("style.load");
+
+  expect(map.styleCalls).toHaveLength(1);
+
+  // The basemap URL already failed; re-apply the blank style (in the new
+  // theme's background) rather than trying a URL.
+  await act(async () => toggleTheme());
+  expect(map.styleCalls).toHaveLength(2);
+  expect(map.styleCalls[1].style).toMatchObject({ version: 8 });
+  map.emit("style.load");
+  expect(map.getLayer("stations")).toBeDefined();
 });

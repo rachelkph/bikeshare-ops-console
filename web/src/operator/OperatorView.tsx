@@ -1,6 +1,7 @@
-// The Operator tab (layout "C"): header with data age, count strip, then the
-// map (left) and the ranked alert queue (right) with the selected alert
-// expanded in place.
+// The Operator tab, map first: the station map fills the stage; a left
+// column floats the status card, banners and count grid over it, and the
+// right panel holds the grouped "Needs attention" queue with the selected
+// alert expanded in place. Below 900 px the panels stack under the map.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Alert, State, Station } from "../api";
@@ -79,15 +80,6 @@ export default function OperatorView() {
     [visibleAlerts, state.alerts],
   );
 
-  if (!state.loaded) {
-    return (
-      <section className="operator">
-        <h2 className="op-title">Operator</h2>
-        <p className="muted">Loading…</p>
-      </section>
-    );
-  }
-
   const rowShown = visibleAlerts.some((a) => a.id === selection.alertId);
   const cardStation =
     !rowShown && selection.stationId !== null ? stationsById.get(selection.stationId) : undefined;
@@ -98,50 +90,77 @@ export default function OperatorView() {
         topAlertFor(state.alerts, cardStation.station_id) ??
         null);
 
+  const map = (
+    <div className="stage-map">
+      <StationMap
+        stations={visibleStations}
+        selectedStationId={selection.stationId}
+        onSelect={selectStation}
+      />
+    </div>
+  );
+
+  if (!state.loaded) {
+    return (
+      <section className="operator stage">
+        {map}
+        <div className="float-left">
+          <div className="panel op-status-card">
+            <h2 className="op-title">Fleet status</h2>
+            <p className="op-status">Loading…</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className="operator">
-      <div className="op-header">
-        <h2 className="op-title">Operator</h2>
-        <p className="op-status">
-          {state.polledAt === null ? (
-            <span>Waiting for first poll — the console fills in once the poller runs.</span>
-          ) : (
-            <span>updated {ago(state.polledAt, now)}</span>
-          )}
-          {!connected ? <span className="op-reconnecting">reconnecting…</span> : null}
-        </p>
+    <section className="operator stage">
+      {map}
+
+      <div className="float-left">
+        <div className="panel op-status-card">
+          <h2 className="op-title">Fleet status</h2>
+          <p className="op-status">
+            {state.polledAt === null ? (
+              <span>Waiting for first poll — the console fills in once the poller runs.</span>
+            ) : connected ? (
+              <span className="op-live">Live · updated {ago(state.polledAt, now)}</span>
+            ) : (
+              <span>Updated {ago(state.polledAt, now)}</span>
+            )}
+            {!connected ? <span className="op-reconnecting">reconnecting…</span> : null}
+          </p>
+          <p className="op-total">
+            <span className="op-total-value">{state.stations.length.toLocaleString("en-US")}</span>
+            <span className="op-total-label">stations monitored</span>
+          </p>
+        </div>
+
+        {/* Each banner's role="alert" node holds only fixed text; the age, which
+            changes every tick, sits beside it so it isn't re-announced. */}
+        {pollsStopped(state.polledAt, state.staleAfterMinutes, now) ? (
+          <div className="panel op-banner">
+            <span role="alert">Data not updating</span>
+            <span> — last poll {ago(state.polledAt, now)}. The map and alerts may be out of date.</span>
+          </div>
+        ) : null}
+
+        {hasFeedStale(state.alerts) ? (
+          <div className="panel op-banner">
+            <span role="alert">Feed not updating — station data may be out of date.</span>
+            <span> Last feed update {ago(state.feedLastUpdated, now)}.</span>
+          </div>
+        ) : null}
+
+        <CountStrip counts={counts} filter={filter} onToggle={toggleFilter} />
       </div>
 
-      {/* Each banner's role="alert" node holds only fixed text; the age, which
-          changes every tick, sits beside it so it isn't re-announced. */}
-      {pollsStopped(state.polledAt, state.staleAfterMinutes, now) ? (
-        <div className="op-banner">
-          <span role="alert">Data not updating</span>
-          <span> — last poll {ago(state.polledAt, now)}. The map and alerts may be out of date.</span>
-        </div>
-      ) : null}
-
-      {hasFeedStale(state.alerts) ? (
-        <div className="op-banner">
-          <span role="alert">Feed not updating — station data may be out of date.</span>
-          <span> Last feed update {ago(state.feedLastUpdated, now)}.</span>
-        </div>
-      ) : null}
-
-      <CountStrip counts={counts} filter={filter} onToggle={toggleFilter} />
-
-      <div className="op-body">
-        <div className="op-map">
-          <StationMap
-            stations={visibleStations}
-            selectedStationId={selection.stationId}
-            onSelect={selectStation}
-          />
-        </div>
-        <div className="op-queue">
-          <h3 className="op-queue-title">
-            Needs attention <span className="muted">({visibleAlerts.length})</span>
-          </h3>
+      <aside className="panel float-right op-queue" aria-labelledby="op-queue-title">
+        <h2 id="op-queue-title" className="op-queue-title">
+          Needs attention <span className="op-queue-count">{visibleAlerts.length}</span>
+        </h2>
+        <div className="op-queue-body">
           {cardStation !== undefined ? (
             <section className="detail-card" aria-label={cardStation.name}>
               <button
@@ -169,7 +188,7 @@ export default function OperatorView() {
             polledAt={state.polledAt}
           />
         </div>
-      </div>
+      </aside>
     </section>
   );
 }

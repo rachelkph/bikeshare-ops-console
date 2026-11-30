@@ -53,7 +53,7 @@ describe("App", () => {
   test("shows the Operator view at #/operator", () => {
     setHash("#/operator");
     render(<App />);
-    expect(screen.getByRole("heading", { name: /operator/i, level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Fleet status", level: 2 })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Operator" })).toHaveAttribute(
       "aria-current",
       "page",
