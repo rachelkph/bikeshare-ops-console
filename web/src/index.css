@@ -1,53 +1,92 @@
+/* Design system: map-first and monochrome. The UI stays black, white and
+   grey; color is reserved for station states that need a person. Healthy
+   stations recede to a neutral grey.
+
+   Light tokens live on :root, dark on :root[data-theme="dark"]. App sets
+   data-theme from the theme store; StationMap reads the station tokens via
+   getComputedStyle, so the map and the UI share one palette. */
+
 :root {
+  color-scheme: light;
+
   --color-bg: #ffffff;
-  --color-fg: #1a1a1a;
-  --color-muted: #6b7280;
-  --color-border: #d1d5db;
-  --color-accent: #2563eb;
+  --color-fg: #0b0b0c;
+  --color-muted: #6e6e73;
+  --color-border: #e6e6e8;
+  --color-surface: #f4f4f5;
+  --color-panel: #ffffff;
+  --color-panel-line: transparent;
+  --color-accent: #0b0b0c;
+  --color-accent-fg: #ffffff;
+  --color-danger-bg: #fff1ee;
+  --color-backdrop-dot: #dcdce0;
 
-  --color-surface: #f6f7f9;
-  --color-danger-bg: #fef2f2;
-
-  /* Station states (plan: "States and severity"). Read by StationMap via
-     getComputedStyle, so the map and the UI share one palette. */
-  --color-ok: #16a34a;          /* green */
-  --color-empty: #e0401f;       /* orange-red */
-  --color-full: #d99a06;        /* amber */
-  --color-draining: #f97316;    /* orange */
-  --color-stale: #6b7280;       /* grey */
-  --color-inactive: #c7cbd1;    /* light grey */
-  --color-feed-stale: #b91c1c;  /* red banner */
+  /* Station states */
+  --color-ok: #8a8a8f;
+  --color-empty: #e5391f;
+  --color-full: #e8a10c;
+  --color-draining: #f26b1d;
+  --color-stale: #8e8e93;
+  --color-inactive: #d4d4d8;
+  --color-feed-stale: #c4210c;
 
   --color-dot-outline: #ffffff;
-  --color-map-bg: #eef0f3;
-  --color-spark-line: var(--color-accent);
-  --color-spark-fill: rgba(37, 99, 235, 0.12);
+  --color-map-bg: #eceef0;
+  --color-spark-line: #0b0b0c;
+  --color-spark-fill: rgba(11, 11, 12, 0.07);
+
+  /* Chrome: the top bar is black in both themes. */
+  --color-topbar-bg: #0b0b0c;
+  --color-topbar-fg: #ffffff;
+  --color-topbar-muted: #a1a1a6;
+  --color-topbar-line: transparent;
+  --color-footer-bg: rgba(255, 255, 255, 0.86);
+
+  --radius: 16px;
+  --radius-sm: 10px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 28px rgba(0, 0, 0, 0.12);
+  --topbar: 56px;
+  --font: "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #121212;
-    --color-fg: #e5e7eb;
-    --color-muted: #9ca3af;
-    --color-border: #374151;
-    --color-accent: #60a5fa;
+/* Dark: near-black canvas, raised grey panels, status colors a touch
+   brighter so they hold contrast. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
 
-    --color-surface: #1c1d21;
-    --color-danger-bg: #3a1212;
+  --color-bg: #161618;
+  --color-fg: #f5f5f7;
+  --color-muted: #9a9aa1;
+  --color-border: #2c2c30;
+  --color-surface: #212124;
+  --color-panel: #1c1c1f;
+  --color-panel-line: #2a2a2e;
+  --color-accent: #f5f5f7;
+  --color-accent-fg: #0b0b0c;
+  --color-danger-bg: #3a1a14;
+  --color-backdrop-dot: #2a2a2e;
 
-    --color-ok: #4ade80;
-    --color-empty: #ff6a45;
-    --color-full: #fbbf24;
-    --color-draining: #fb923c;
-    --color-stale: #9ca3af;
-    --color-inactive: #4b5563;
-    --color-feed-stale: #f87171;
+  --color-ok: #8e8e95;
+  --color-empty: #ff5a3c;
+  --color-full: #ffb320;
+  --color-draining: #ff8a3d;
+  --color-stale: #a1a1a8;
+  --color-inactive: #4a4a50;
+  --color-feed-stale: #ff6b55;
 
-    --color-dot-outline: #ffffff;
-    --color-map-bg: #1f2227;
-    --color-spark-fill: rgba(96, 165, 250, 0.18);
-  }
+  --color-dot-outline: #161618;
+  --color-map-bg: #101012;
+  --color-spark-line: #f5f5f7;
+  --color-spark-fill: rgba(245, 245, 247, 0.08);
+
+  --color-topbar-bg: #000000;
+  --color-topbar-line: #1f1f22;
+  --color-footer-bg: rgba(22, 22, 24, 0.86);
+
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 32px rgba(0, 0, 0, 0.5);
 }
+
+/* ---- Base ---- */
 
 * {
   box-sizing: border-box;
@@ -57,70 +96,451 @@ body {
   margin: 0;
   background: var(--color-bg);
   color: var(--color-fg);
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 #root {
-  display: flex;
-  flex-direction: column;
   min-height: 100vh;
 }
 
-.app-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.75rem 1rem;
-  border-bottom: 1px solid var(--color-border);
+button {
+  font: inherit;
+  color: inherit;
 }
 
-.app-title {
-  font-size: 1.1rem;
-  font-weight: 600;
-  margin: 0;
-}
-
-.tab-bar {
-  display: flex;
-  gap: 1rem;
-}
-
-.tab-bar a {
-  color: var(--color-muted);
-  text-decoration: none;
-  padding: 0.25rem 0;
-  border-bottom: 2px solid transparent;
-}
-
-.tab-bar a[aria-current="page"] {
-  color: var(--color-fg);
-  border-bottom-color: var(--color-accent);
-}
-
-.app-main {
-  flex: 1;
-  padding: 1rem;
-}
-
-.app-footer {
-  padding: 0.75rem 1rem;
-  border-top: 1px solid var(--color-border);
-  color: var(--color-muted);
-  font-size: 0.8rem;
-}
-
-.placeholder {
-  color: var(--color-muted);
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 .muted {
   color: var(--color-muted);
 }
 
-button:focus-visible,
-textarea:focus-visible {
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---- App shell: top bar, main, footer ---- */
+
+.app-header {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 20;
+  height: var(--topbar);
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding: 0 20px;
+  background: var(--color-topbar-bg);
+  color: var(--color-topbar-fg);
+  border-bottom: 1px solid var(--color-topbar-line);
+}
+
+.app-header :focus-visible {
+  outline-color: var(--color-topbar-fg);
+}
+
+.app-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.brand-mark {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.tab-bar {
+  display: flex;
+  gap: 4px;
+}
+
+.tab-bar a {
+  padding: 8px 14px;
+  border-radius: 999px;
+  color: var(--color-topbar-muted);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.tab-bar a:hover {
+  color: var(--color-topbar-fg);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.tab-bar a[aria-current="page"] {
+  color: var(--color-topbar-bg);
+  background: var(--color-topbar-fg);
+}
+
+.icon-button {
+  all: unset;
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: background-color 0.15s, transform 0.1s;
+}
+
+.icon-button svg {
+  width: 18px;
+  height: 18px;
+}
+
+.icon-button:active {
+  transform: scale(0.94);
+}
+
+.theme-toggle {
+  margin-left: auto;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.theme-toggle:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.app-main {
+  padding-top: var(--topbar);
+  min-height: 100vh;
+}
+
+/* The current Operator layout flows in the page; it gets the gutter it had
+   before the top bar became fixed. */
+.app-main--operator {
+  padding: calc(var(--topbar) + 16px) 16px 64px;
+}
+
+.app-footer {
+  position: fixed;
+  left: 16px;
+  bottom: 12px;
+  z-index: 15;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 4px 4px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-footer-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.footer-link {
+  all: unset;
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: var(--color-fg);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.footer-link:hover {
+  background: var(--color-surface);
+}
+
+.footer-link:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+/* ---- Layout primitives for the views ----
+   .panel        floating card (radius + shadow)
+   .stage        full-bleed area under the top bar; holds .stage-map and floats
+   .float-left   left column of panels over the map
+   .float-right  full-height right panel over the map
+   .page         centered single card on a quiet dotted backdrop */
+
+.panel {
+  background: var(--color-panel);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--color-panel-line);
+}
+
+.panel-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.stage {
+  position: relative;
+  height: calc(100vh - var(--topbar));
+  overflow: hidden;
+}
+
+.stage-map {
+  position: absolute;
+  inset: 0;
+}
+
+.float-left {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 10;
+  width: 340px;
+  max-height: calc(100% - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.float-right {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 10;
+  width: 380px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.page {
+  min-height: calc(100vh - var(--topbar));
+  display: grid;
+  place-items: center;
+  padding: 32px 16px 96px;
+  background-image: radial-gradient(var(--color-backdrop-dot) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+}
+
+.page-card {
+  width: min(520px, 100%);
+  padding: 28px 28px 26px;
+}
+
+.page-card p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.eyebrow {
+  margin: 0 0 10px;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.page-card .eyebrow {
+  margin-bottom: 10px;
+}
+
+.page-title {
+  margin: 0 0 12px;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+
+.page-card .page-lead {
+  margin-bottom: 6px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+/* A forecast horizon: "now" filled in, the future still hollow. */
+.planner-horizon {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  margin: 28px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.planner-horizon::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  right: 4px;
+  border-top: 2px dashed var(--color-border);
+}
+
+.planner-horizon li {
+  position: relative;
+  padding-top: 18px;
+}
+
+.planner-horizon li:last-child {
+  text-align: right;
+}
+
+.planner-horizon li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 2px solid var(--color-border);
+  border-radius: 50%;
+  background: var(--color-panel);
+}
+
+.planner-horizon li:last-child::before {
+  left: auto;
+  right: 0;
+}
+
+.planner-horizon li:first-child {
+  color: var(--color-fg);
+}
+
+.planner-horizon li:first-child::before {
+  border-color: var(--color-fg);
+  background: var(--color-fg);
+}
+
+/* Buttons for panels and dialogs */
+.btn {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 18px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.1s, transform 0.1s, background-color 0.15s;
+}
+
+.btn:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn--primary {
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+}
+
+.btn--primary:hover {
+  opacity: 0.88;
+}
+
+.btn--ghost {
+  border: 1px solid var(--color-border);
+}
+
+.btn--ghost:hover {
+  background: var(--color-surface);
+}
+
+@media (max-width: 899px) {
+  .app-header {
+    gap: 12px;
+    padding: 0 12px;
+  }
+
+  .tab-bar a {
+    padding: 7px 11px;
+  }
+
+  .app-footer {
+    position: static;
+    max-width: none;
+    margin: 12px;
+  }
+
+  .stage {
+    height: auto;
+    overflow: visible;
+  }
+
+  .stage-map {
+    position: relative;
+    height: 55vh;
+  }
+
+  .float-left,
+  .float-right {
+    position: static;
+    width: auto;
+    max-height: none;
+    margin: 12px;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 559px) {
+  /* The mark carries the brand; the name stays for screen readers. */
+  .app-title-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .tab-bar {
+    gap: 2px;
+  }
+
+  .tab-bar a {
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
 }
 
 /* ---- Operator tab (layout C) ---- */
