@@ -649,6 +649,12 @@ certificate automatically — so the public frontend (GitHub Pages) can talk
 to it. The API itself keeps listening on `127.0.0.1:8000` the whole time;
 only Caddy is ever reachable from outside this host.
 
+Unlike Steps 1-13, this step has not been run end to end on a real VM yet
+— **UNVERIFIED**, in particular the exact `iptables` ruleset on a fresh
+Oracle image (14a) and the ACME certificate issuance for an sslip.io name
+(14f). If a command here doesn't behave as described, stop and fix the
+doc before carrying on, same as the rest of this file.
+
 **Before you start:** pick the hostname the API will answer on
 (`API_HOST`, e.g. `129-80-221-210.sslip.io` — an [sslip.io](https://sslip.io)
 hostname that resolves to your VM's public IP with no DNS setup of your
@@ -714,16 +720,18 @@ on the VCN you already have.
 
 **14b. Install Caddy.**
 
-Ubuntu 24.04's own repos don't carry Caddy, so add Caddy's official apt
-repository first:
+Ubuntu 24.04 ships Caddy in its own `universe` repository component (no
+third-party repo to add), as long as `universe` is enabled — it is by
+default on a stock Ubuntu cloud image, including Oracle's:
 
 ```bash
-sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
 sudo apt update
 sudo apt install -y caddy
 ```
+
+If that fails with "Unable to locate package caddy", `universe` isn't
+enabled — run `sudo add-apt-repository universe` (also stock on Ubuntu),
+then retry the two lines above.
 
 This also installs and enables a `caddy.service` systemd unit (owned by
 Caddy's package, not this repo) and creates a `caddy` system user that
