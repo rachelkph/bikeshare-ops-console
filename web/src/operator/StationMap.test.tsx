@@ -173,3 +173,46 @@ test("after falling back to the blank style, a theme change keeps the blank styl
   map.emit("style.load");
   expect(map.getLayer("stations")).toBeDefined();
 });
+
+test("flyPadding overrides the default camera padding for a different panel layout", () => {
+  const two = [
+    makeStation({ station_id: "A1", lon: -73.97, lat: 40.73 }),
+    makeStation({ station_id: "B2", lon: -73.99, lat: 40.75 }),
+  ];
+  const padding = { top: 40, bottom: 40, left: 420, right: 40 };
+  const { rerender } = render(
+    <StationMap stations={two} selectedStationId={null} onSelect={() => {}} flyPadding={padding} />,
+  );
+  rerender(
+    <StationMap stations={two} selectedStationId="B2" onSelect={() => {}} flyPadding={padding} />,
+  );
+  expect(lastMap().flyToCalls[0]).toMatchObject({ padding });
+});
+
+test("below 900 px the camera uses even padding whatever flyPadding says", () => {
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => ({ matches: query === "(max-width: 899px)" })) as never;
+  try {
+    const { rerender } = render(
+      <StationMap
+        stations={stations}
+        selectedStationId={null}
+        onSelect={() => {}}
+        flyPadding={{ top: 40, bottom: 40, left: 420, right: 40 }}
+      />,
+    );
+    rerender(
+      <StationMap
+        stations={stations}
+        selectedStationId="A1"
+        onSelect={() => {}}
+        flyPadding={{ top: 40, bottom: 40, left: 420, right: 40 }}
+      />,
+    );
+    expect(lastMap().flyToCalls[0]).toMatchObject({
+      padding: { top: 40, bottom: 40, left: 40, right: 40 },
+    });
+  } finally {
+    window.matchMedia = original;
+  }
+});

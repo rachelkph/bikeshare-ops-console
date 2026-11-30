@@ -41,24 +41,39 @@ const ZOOM = 11.5;
 const SOURCE = "stations";
 const LAYER = "stations";
 const FLY_ZOOM = 14;
-// Keeps the station clear of the floating panels (left column, right queue).
-const FLY_PADDING = { top: 40, bottom: 40, left: 360, right: 420 };
+// Keeps the station clear of the Operator's floating panels (left column,
+// right queue). Views with other layouts pass their own `flyPadding`.
+const FLY_PADDING: FlyPadding = { top: 40, bottom: 40, left: 360, right: 420 };
 // Below this width the panels stack under the map instead of covering it.
 const NARROW_QUERY = "(max-width: 899px)";
-const NARROW_PADDING = { top: 40, bottom: 40, left: 40, right: 40 };
+const NARROW_PADDING: FlyPadding = { top: 40, bottom: 40, left: 40, right: 40 };
 
-function flyPadding() {
+export interface FlyPadding {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+function cameraPadding(wide: FlyPadding): FlyPadding {
   const narrow = typeof window.matchMedia === "function" && window.matchMedia(NARROW_QUERY).matches;
-  return narrow ? NARROW_PADDING : FLY_PADDING;
+  return narrow ? NARROW_PADDING : wide;
 }
 
 interface Props {
   stations: Station[];
   selectedStationId: string | null;
   onSelect: (stationId: string) => void;
+  /** Camera padding when flying to a selection on wide screens (below 900 px it's even). */
+  flyPadding?: FlyPadding;
 }
 
-export default function StationMap({ stations, selectedStationId, onSelect }: Props) {
+export default function StationMap({
+  stations,
+  selectedStationId,
+  onSelect,
+  flyPadding = FLY_PADDING,
+}: Props) {
   const theme = useTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -75,6 +90,8 @@ export default function StationMap({ stations, selectedStationId, onSelect }: Pr
   stationsRef.current = stations;
   const themeRef = useRef(theme);
   themeRef.current = theme;
+  const flyPaddingRef = useRef(flyPadding);
+  flyPaddingRef.current = flyPadding;
   // Set once the basemap URL has failed and the blank style stands in.
   const fellBackRef = useRef(false);
 
@@ -186,7 +203,7 @@ export default function StationMap({ stations, selectedStationId, onSelect }: Pr
     map.flyTo({
       center: [station.lon, station.lat],
       zoom: Math.max(map.getZoom(), FLY_ZOOM),
-      padding: flyPadding(),
+      padding: cameraPadding(flyPaddingRef.current),
       duration: 900,
     });
   }, [selectedStationId]);
