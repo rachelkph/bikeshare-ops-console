@@ -3,6 +3,7 @@ import AdminLogin from "./admin/AdminLogin";
 import { useAdmin } from "./auth";
 import OperatorView from "./operator/OperatorView";
 import PlannerView from "./planner/PlannerView";
+import RiderView from "./rider/RiderView";
 import { type Theme, toggleTheme, useTheme } from "./theme";
 
 type Route = "rider" | "operator" | "planner";
@@ -29,8 +30,6 @@ function useHashRoute(): Route {
 
   return route;
 }
-
-const PLACEHOLDER = "In progress — coming in a later phase.";
 
 const TABS: { route: Route; label: string; href: string }[] = [
   { route: "rider", label: "Rider", href: "#/" },
@@ -122,12 +121,7 @@ export default function App() {
         ) : route === "planner" ? (
           <PlannerView />
         ) : (
-          <section className="page">
-            <div className="panel page-card">
-              <h2 className="page-title">Rider</h2>
-              <p className="muted">{PLACEHOLDER}</p>
-            </div>
-          </section>
+          <RiderView />
         )}
       </main>
       <footer className="app-footer">

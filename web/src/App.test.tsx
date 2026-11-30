@@ -93,10 +93,10 @@ describe("App", () => {
     );
   });
 
-  test("rider tab (#/) shows the in-progress placeholder", () => {
+  test("rider tab (#/) is the home page and shows My stations", () => {
     setHash("#/");
     render(<App />);
-    expect(screen.getByText("In progress — coming in a later phase.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "My stations" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Rider" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Operator" })).not.toHaveAttribute("aria-current");
   });

@@ -1166,3 +1166,249 @@ button {
     top: var(--topbar);
   }
 }
+
+/* ---- Rider: full-bleed map, one floating "My stations" column ---- */
+
+.rider .float-left {
+  width: 380px;
+  /* Leave the footer its corner. */
+  max-height: calc(100% - 64px);
+  padding-bottom: 2px;
+}
+
+.rider-intro {
+  padding: 18px 20px 16px;
+}
+
+.rider-hint {
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.rider-card {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 16px 18px 14px;
+  transition: box-shadow 0.15s;
+}
+
+.rider-card p {
+  margin: 0;
+}
+
+.rider-card--selected {
+  box-shadow: var(--shadow), inset 0 0 0 2px var(--color-fg);
+}
+
+.rider-head {
+  all: unset;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.rider-head:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 4px;
+}
+
+.rider-head:hover .rider-name {
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+
+.rider-label {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.rider-name {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.rider-save .rider-name {
+  padding-right: 28px;
+}
+
+.rider-sub {
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+/* Three big numbers: the answer at a glance. */
+.rider-nums {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 0;
+}
+
+.rider-nums div {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  padding: 10px 12px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.rider-nums dd {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.rider-nums dt {
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Status: a dot, and color only when the rider should care. */
+.rider-tone {
+  --tone: var(--color-ok);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+}
+
+.rider-tone::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.rider-status {
+  font-size: 14px;
+}
+
+.rider-tone--warn { --tone: var(--color-full); }
+.rider-tone--bad { --tone: var(--color-empty); color: var(--color-empty); }
+.rider-tone--off { --tone: var(--color-inactive); color: var(--color-muted); }
+
+.rider-save .rider-tone {
+  gap: 6px;
+  color: var(--color-fg);
+}
+
+.rider-save .rider-tone--bad {
+  color: var(--color-empty);
+}
+
+/* Nearby alternatives when a saved station runs low. */
+.rider-alts {
+  margin: 0 -8px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.rider-alts-title {
+  padding: 0 8px 4px;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.rider-alts ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rider-alt {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.rider-alt:hover {
+  background: var(--color-surface);
+}
+
+.rider-alt:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.rider-alt-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rider-alt-meta {
+  flex: none;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rider-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  font-size: 12px;
+}
+
+.rider-remove {
+  all: unset;
+  padding: 4px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.rider-remove:hover {
+  background: var(--color-surface);
+}
+
+.rider-remove:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 899px) {
+  .rider .float-left {
+    width: auto;
+    max-height: none;
+  }
+}
