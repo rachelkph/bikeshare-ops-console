@@ -52,9 +52,16 @@ function ensureInitialized(): void {
   token = stored;
   checkToken(stored).then(
     (ok) => {
-      if (!ok) setToken(null);
+      // Only clear it if it's still the token we started checking -- a
+      // sign-in or sign-out that happened while this check was in flight
+      // must win, not get clobbered by a stale result.
+      if (!ok && token === stored) setToken(null);
     },
-    () => setToken(null),
+    () => {
+      // A network error says nothing about the token's validity (unlike a
+      // real 401, which checkToken resolves as `ok: false`): keep the
+      // token rather than signing the visitor out because of a blip.
+    },
   );
 }
 

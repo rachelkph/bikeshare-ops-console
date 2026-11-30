@@ -101,12 +101,45 @@ describe("auth", () => {
     expect(sessionStorage.getItem("ops-admin-token")).toBeNull();
   });
 
-  test("a stored token that fails the check (network error) is dropped too", async () => {
+  test("a stored token survives a network error on the startup check", async () => {
     sessionStorage.setItem("ops-admin-token", "tok-old");
     checkToken.mockRejectedValue(new TypeError("Failed to fetch"));
     const { useAdmin } = await loadAuth();
     const { result } = renderHook(() => useAdmin());
 
-    await waitFor(() => expect(result.current.token).toBeNull());
+    await waitFor(() => expect(checkToken).toHaveBeenCalledWith("tok-old"));
+    // A network error says nothing about the token's validity -- keep it
+    // rather than signing the visitor out.
+    expect(result.current.token).toBe("tok-old");
+    expect(sessionStorage.getItem("ops-admin-token")).toBe("tok-old");
+  });
+
+  test("a stale invalid-token result doesn't clobber a token set in the meantime", async () => {
+    sessionStorage.setItem("ops-admin-token", "tok-old");
+    let resolveCheck: (ok: boolean) => void = () => {};
+    checkToken.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCheck = resolve;
+        }),
+    );
+    login.mockResolvedValue({ token: "tok-new", expires_at: "x" });
+    const { useAdmin } = await loadAuth();
+    const { result } = renderHook(() => useAdmin());
+    expect(result.current.token).toBe("tok-old");
+
+    // The visitor signs in to a brand new token before the startup check
+    // (still in flight for the old one) resolves.
+    await act(async () => {
+      await result.current.signIn("secret");
+    });
+    expect(result.current.token).toBe("tok-new");
+
+    // The stale check now comes back invalid for the *old* token -- it must
+    // not clear the token that's current now.
+    await act(async () => {
+      resolveCheck(false);
+    });
+    expect(result.current.token).toBe("tok-new");
   });
 });
