@@ -325,3 +325,35 @@ def test_forecast_load_cli(db, monkeypatch, capsys, tmp_path):
 
     assert main(["forecast-load", str(profile_csv), str(meta_json)]) == 0
     assert capsys.readouterr().out.strip() == "loaded 1 profile rows (1 unknown stations skipped)"
+
+
+@pytest.mark.parametrize(
+    "case, needle",
+    [
+        ("missing_meta", "can't read"),
+        ("meta_is_a_directory", "can't read"),
+        ("malformed_meta", "not valid JSON"),
+        ("missing_csv", "can't read"),
+    ],
+)
+def test_forecast_load_cli_bad_files_exit_2(db, monkeypatch, capsys, tmp_path, case, needle):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    profile_csv = tmp_path / "profile.csv"
+    profile_csv.write_text(
+        "station_id,day_type,slot,n,bikes_drop_ge,docks_drop_ge,bikes_net_median,docks_net_median\n"
+    )
+    meta_json = tmp_path / "meta.json"
+    meta_json.write_text(json.dumps({"threshold": 0.3, "profile_built_at": "x"}))
+    if case == "missing_meta":
+        meta_json = tmp_path / "nope.json"
+    elif case == "meta_is_a_directory":
+        meta_json = tmp_path
+    elif case == "malformed_meta":
+        meta_json.write_text("{not json")
+    elif case == "missing_csv":
+        profile_csv = tmp_path / "nope.csv"
+
+    assert main(["forecast-load", str(profile_csv), str(meta_json)]) == 2
+    err = capsys.readouterr().err
+    assert needle in err
+    assert "Traceback" not in err

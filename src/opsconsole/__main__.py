@@ -22,8 +22,9 @@ changes the exit code.
 
 Exit codes: ``0`` success; ``1`` ``check-staleness`` found the collection
 stale, or ``poll --once`` failed; ``2`` invalid/missing configuration
-(``ConfigError``), or ``forecast-load``'s meta_json is missing a required
-key (``ProfileLoadError``); ``3`` a database error (failed to connect, or a
+(``ConfigError``), or ``forecast-load``'s files are missing or unreadable,
+its meta_json isn't valid JSON, or is missing a required key
+(``ProfileLoadError``); ``3`` a database error (failed to connect, or a
 query failed once connected, including a malformed profile CSV).
 """
 
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import logging
 import os
 import sys
@@ -254,6 +256,13 @@ def main(argv: list[str] | None = None) -> int:
                 result = load_profile(conn, args.profile_csv, args.meta_json)
             except ProfileLoadError as exc:
                 print(str(exc), file=sys.stderr)
+                return 2
+            except json.JSONDecodeError as exc:
+                print(f"forecast-load: {args.meta_json} is not valid JSON: {exc}", file=sys.stderr)
+                return 2
+            except OSError as exc:
+                what = exc.filename or "an input file"
+                print(f"forecast-load: can't read {what}: {exc.strerror or exc}", file=sys.stderr)
                 return 2
             print(f"loaded {result.rows} profile rows ({result.unknown_stations} unknown stations skipped)")
             return 0

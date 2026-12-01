@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -5,6 +6,7 @@ from conftest import st
 from psycopg.pq import TransactionStatus
 from psycopg.rows import namedtuple_row
 
+from opsconsole import maintenance
 from opsconsole.config import Settings
 from opsconsole.db import PollRecord, ensure_stations, record_poll, write_poll
 from opsconsole.maintenance import purge_snapshots, rollup_hourly, run_maintenance
@@ -165,3 +167,22 @@ def test_purge_skipped_when_station_hourly_is_empty(db):
     assert db.execute("select count(*) from station_hourly").fetchone()[0] == 0
     assert (rolled_up, purged) == (0, 0)
     assert db.execute("select count(*) from station_snapshots").fetchone()[0] == 2
+
+
+def test_failed_forecast_purge_never_undoes_the_rollup(db, monkeypatch, caplog):
+    settings = Settings.from_env({"DATABASE_URL": "unused"})
+    now = H + timedelta(hours=1, minutes=5)
+    poll_at(db, H, [st("a")])
+
+    def boom(conn, cutoff):
+        conn.execute("SELECT 1/0")  # a real DB error, inside the savepoint
+
+    monkeypatch.setattr(maintenance, "purge_forecast", boom)
+    with caplog.at_level(logging.WARNING, logger="opsconsole.maintenance"):
+        rolled_up, _ = run_maintenance(db, settings, now)
+
+    assert rolled_up == 1
+    assert db.info.transaction_status == TransactionStatus.IDLE  # committed
+    db.rollback()
+    assert hourly(db, "a", H) is not None  # survived: it was committed
+    assert any("forecast purge failed" in r.message for r in caplog.records)

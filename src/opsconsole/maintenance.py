@@ -163,7 +163,8 @@ def run_maintenance(
 ) -> tuple[int, int]:
     """Roll up completed hours (see ``rollup_window``), purge old snapshots
     (see ``purge_cutoff``), purge forecast warnings and events older than
-    ``FORECAST_RETENTION_DAYS``, and commit.
+    ``FORECAST_RETENTION_DAYS`` (in a savepoint: a failure there is logged
+    and never undoes the rollup), and commit.
 
     Returns (rows rolled up, snapshot rows purged).
     """
@@ -179,11 +180,20 @@ def run_maintenance(
     cutoff = purge_cutoff(conn, now, settings.retention_days)
     if cutoff is not None:
         purged = purge_snapshots(conn, cutoff=cutoff)
-    forecast_purged = purge_forecast(conn, now - timedelta(days=FORECAST_RETENTION_DAYS))
+    forecast_purged = None
+    try:
+        # A savepoint: a failed forecast purge rolls back only itself, never
+        # the rollup and snapshot purge above.
+        with conn.transaction():
+            forecast_purged = purge_forecast(
+                conn, now - timedelta(days=FORECAST_RETENTION_DAYS)
+            )
+    except Exception as exc:  # noqa: BLE001 - logged; the rollup still commits
+        logger.warning("forecast purge failed: %s: %s", type(exc).__name__, exc)
     conn.commit()
 
     logger.info(
-        "maintenance: rolled_up=%d purged=%d forecast_purged=%d window=%s purge_cutoff=%s",
+        "maintenance: rolled_up=%d purged=%d forecast_purged=%s window=%s purge_cutoff=%s",
         rolled_up,
         purged,
         forecast_purged,
