@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 import psycopg
 
 from opsconsole.config import Settings
+from opsconsole.forecast.store import FORECAST_RETENTION_DAYS, purge_forecast
 
 logger = logging.getLogger(__name__)
 
@@ -161,9 +162,10 @@ def run_maintenance(
     conn: psycopg.Connection, settings: Settings, now: datetime
 ) -> tuple[int, int]:
     """Roll up completed hours (see ``rollup_window``), purge old snapshots
-    (see ``purge_cutoff``), and commit.
+    (see ``purge_cutoff``), purge forecast warnings and events older than
+    ``FORECAST_RETENTION_DAYS``, and commit.
 
-    Returns (rows rolled up, rows purged).
+    Returns (rows rolled up, snapshot rows purged).
     """
     rolled_up = 0
     window = rollup_window(conn, now, settings.retention_days)
@@ -177,12 +179,14 @@ def run_maintenance(
     cutoff = purge_cutoff(conn, now, settings.retention_days)
     if cutoff is not None:
         purged = purge_snapshots(conn, cutoff=cutoff)
+    forecast_purged = purge_forecast(conn, now - timedelta(days=FORECAST_RETENTION_DAYS))
     conn.commit()
 
     logger.info(
-        "maintenance: rolled_up=%d purged=%d window=%s purge_cutoff=%s",
+        "maintenance: rolled_up=%d purged=%d forecast_purged=%d window=%s purge_cutoff=%s",
         rolled_up,
         purged,
+        forecast_purged,
         f"{window[0].isoformat()}..{window[1].isoformat()}" if window else None,
         cutoff.isoformat() if cutoff else None,
     )

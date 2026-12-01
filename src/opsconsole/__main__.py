@@ -15,7 +15,9 @@ stdout for pasting into ``ADMIN_PASSWORD_HASH``. It needs no environment
 configuration, so it runs before ``Settings.from_env`` below.
 
 When ``check-staleness`` finds the collection fresh it also pings
-``HEARTBEAT_URL`` (if set); see ``_send_heartbeat``.
+``HEARTBEAT_URL`` (if set); see ``_send_heartbeat``. Fresh or stale, it then
+scores forecast warnings whose window has closed (``_score_forecast``); a
+scoring failure is logged and never changes the exit code.
 
 Exit codes: ``0`` success; ``1`` ``check-staleness`` found the collection
 stale, or ``poll --once`` failed; ``2`` invalid/missing configuration
@@ -40,7 +42,7 @@ from opsconsole import db
 from opsconsole.auth import hash_password
 from opsconsole.config import ConfigError, Settings
 from opsconsole.feed import make_client
-from opsconsole.forecast.store import ProfileLoadError, load_profile
+from opsconsole.forecast.store import ProfileLoadError, load_profile, score_due
 from opsconsole.maintenance import check_staleness, collection_report, run_maintenance
 from opsconsole.migrate import apply_migrations
 from opsconsole.poller import PollerState, run_forever, run_once, utcnow
@@ -108,6 +110,32 @@ def _send_heartbeat(settings: Settings) -> None:
         return
     if not response.is_success:
         logger.warning("heartbeat request failed: HTTP %d", response.status_code)
+
+
+def _score_forecast(conn: psycopg.Connection, settings: Settings) -> None:
+    """Run ``score_due`` and commit. Never raises.
+
+    Runs after the staleness/heartbeat logic, in its own try/except, so a
+    scoring bug or a failed query can never block the heartbeat or change
+    ``check-staleness``'s exit code.
+    """
+    try:
+        result = score_due(conn, utcnow(), settings.station_stale_minutes)
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001 - scoring failures are logged, not raised
+        logger.warning("forecast scoring failed: %s: %s", type(exc).__name__, exc)
+        try:
+            conn.rollback()
+        except Exception:
+            logger.exception("rollback after failed forecast scoring also failed")
+        return
+    logger.info(
+        "forecast scoring: hits=%d false_alarms=%d unscored=%d events=%d",
+        result.hits,
+        result.false_alarms,
+        result.unscored,
+        result.events,
+    )
 
 
 def _print_report(report: dict) -> None:
@@ -193,11 +221,12 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "check-staleness":
             result = check_staleness(conn, utcnow(), settings.stale_after_minutes)
-            if not result.ok:
+            if result.ok:
+                _send_heartbeat(settings)
+            else:
                 print(result.message)
-                return 1
-            _send_heartbeat(settings)
-            return 0
+            _score_forecast(conn, settings)
+            return 0 if result.ok else 1
 
         if args.command == "report":
             _print_report(collection_report(conn))

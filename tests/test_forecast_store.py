@@ -1,13 +1,26 @@
 import csv
 import json
-from datetime import UTC, datetime
+import logging
+import os
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from opsconsole import __main__ as cli
+from opsconsole.config import Settings
+from opsconsole.db import PollRecord, record_poll
 from opsconsole.forecast.model import slot_of
-from opsconsole.forecast.store import ProfileLoadError, load_profile, predict_and_record
+from opsconsole.forecast.store import (
+    ProfileLoadError,
+    load_profile,
+    predict_and_record,
+    purge_forecast,
+    score_due,
+    track_record,
+)
+from opsconsole.maintenance import run_maintenance
 
 pytestmark = pytest.mark.db
 
@@ -299,3 +312,323 @@ def test_threshold_exact_match_produces_warning(db):
         (station,),
     ).fetchone()
     assert row is not None
+
+
+# --- score_due, track_record, purge_forecast (Task 5) -------------------------
+
+T0 = datetime(2026, 7, 15, 21, 0, tzinfo=UTC)  # 17:00 EDT
+MIN = timedelta(minutes=1)
+
+
+def _polls(db, start, end, skip=()):
+    """An ok poll every 5 minutes in [start, end], except at the times in ``skip``."""
+    t = start
+    while t <= end:
+        if t not in skip:
+            record_poll(db, PollRecord(t, True))
+        t += 5 * MIN
+
+
+def _snap(db, station, at, bikes=5, docks=5, last_reported=None, is_renting=True, is_returning=True):
+    db.execute(
+        "INSERT INTO station_snapshots (station, polled_at, last_reported, bikes, docks, "
+        "is_installed, is_renting, is_returning) VALUES (%s, %s, %s, %s, %s, true, %s, %s)",
+        (station, at, last_reported or at, bikes, docks, is_renting, is_returning),
+    )
+
+
+def _warn(db, station, made_at, kind="bikes", outcome=None):
+    return db.execute(
+        "INSERT INTO forecast_warnings (made_at, station, kind, probability, eta_minutes, reason, "
+        "outcome, scored_at) VALUES (%s, %s, %s, 0.8, 20, 'r', %s, %s) RETURNING id",
+        (made_at, station, kind, outcome, made_at if outcome else None),
+    ).fetchone()[0]
+
+
+def _outcome(db, warning_id):
+    return db.execute("select outcome from forecast_warnings where id = %s", (warning_id,)).fetchone()[0]
+
+
+def _event(db, station, occurred_at, kind="bikes", warned=False, outcome="scored"):
+    db.execute(
+        "INSERT INTO forecast_events (station, kind, occurred_at, warned, outcome) "
+        "VALUES (%s, %s, %s, %s, %s)",
+        (station, kind, occurred_at, warned, outcome),
+    )
+
+
+def test_hit_and_false_alarm(db):
+    hit = _station(db, "uuid-hit")
+    miss = _station(db, "uuid-false")
+    _polls(db, T0 - 60 * MIN, T0 + 60 * MIN)
+    _snap(db, hit, T0 - 60 * MIN, bikes=3)
+    _snap(db, hit, T0 + 15 * MIN, bikes=0)
+    _snap(db, miss, T0 - 60 * MIN, bikes=3)
+    _snap(db, miss, T0 + 10 * MIN, bikes=1)
+    _snap(db, miss, T0 + 35 * MIN, bikes=0)  # after the window: does not count
+    _latest(db, hit, bikes=0, polled_at=T0 + 30 * MIN)
+    _latest(db, miss, bikes=1, polled_at=T0 + 30 * MIN)
+    db.execute("UPDATE station_latest SET last_reported = polled_at")
+    w_hit = _warn(db, hit, T0)
+    w_false = _warn(db, miss, T0)
+    w_later = _warn(db, miss, T0 + 5 * MIN)  # window ends T0+35: not due at now=T0+35
+
+    result = score_due(db, T0 + 35 * MIN)
+
+    assert (result.hits, result.false_alarms, result.unscored) == (1, 1, 0)
+    assert _outcome(db, w_hit) == "hit"
+    assert _outcome(db, w_false) == "false_alarm"
+    assert _outcome(db, w_later) is None
+    scored_at = db.execute("select scored_at from forecast_warnings where id = %s", (w_hit,)).fetchone()[0]
+    assert scored_at == T0 + 35 * MIN
+
+    # Idempotent: a rerun at the same time changes nothing.
+    again = score_due(db, T0 + 35 * MIN)
+    assert (again.hits, again.false_alarms, again.unscored, again.events) == (0, 0, 0, 0)
+
+    # Five minutes later the T0+5 warning is due; its window (T0+5, T0+35] holds the 0.
+    later = score_due(db, T0 + 40 * MIN)
+    assert (later.hits, later.false_alarms, later.unscored) == (1, 0, 0)
+    assert _outcome(db, w_later) == "hit"
+
+
+def test_zero_carried_into_window_is_hit(db):
+    station = _station(db, "uuid-a")
+    _polls(db, T0 - 60 * MIN, T0 + 30 * MIN)
+    _snap(db, station, T0 - 60 * MIN, bikes=3)
+    _snap(db, station, T0 - 10 * MIN, bikes=0)  # still 0 through the window: no new row
+    _latest(db, station, bikes=0, polled_at=T0 + 30 * MIN)
+    db.execute("UPDATE station_latest SET last_reported = polled_at")
+    w = _warn(db, station, T0)
+
+    result = score_due(db, T0 + 35 * MIN)
+
+    assert result.hits == 1
+    assert _outcome(db, w) == "hit"
+
+
+def test_gap_in_window_is_unscored(db):
+    gap = _station(db, "uuid-gap")
+    stale = _station(db, "uuid-stale")
+    fresh = _station(db, "uuid-fresh")
+    for s in (gap, stale, fresh):
+        _snap(db, s, T0 - 60 * MIN, bikes=3)
+        _snap(db, s, T0 + 25 * MIN, bikes=0)  # a run-out, so "hit" is the only alternative
+        _latest(db, s, bikes=0, polled_at=T0 + 35 * MIN)
+    db.execute("UPDATE station_latest SET last_reported = polled_at")
+
+    # Two missing polls in (T0, T0+30]: 4 ok polls, fewer than 5.
+    _polls(db, T0 - 60 * MIN, T0 + 35 * MIN, skip={T0 + 10 * MIN, T0 + 20 * MIN})
+    w_gap = _warn(db, gap, T0)
+    result = score_due(db, T0 + 35 * MIN, station_stale_minutes=60)
+    assert _outcome(db, w_gap) == "unscored"
+    assert (result.hits, result.false_alarms, result.unscored) == (0, 0, 1)
+
+    # Full coverage, but the station's last report is 61 min older than the
+    # window end (station_stale_minutes=60): unscored. The fresh one is a hit.
+    _polls(db, T0 + 40 * MIN, T0 + 95 * MIN)
+    w_stale = _warn(db, stale, T0 + 60 * MIN)
+    w_fresh = _warn(db, fresh, T0 + 60 * MIN)
+    window_end = T0 + 90 * MIN
+    db.execute("UPDATE station_latest SET last_reported = %s", (window_end,))
+    db.execute(
+        "UPDATE station_latest SET last_reported = %s WHERE station = %s",
+        (window_end - 61 * MIN, stale),
+    )
+    result = score_due(db, T0 + 95 * MIN, station_stale_minutes=60)
+    assert _outcome(db, w_stale) == "unscored"
+    assert _outcome(db, w_fresh) == "hit"
+    assert (result.hits, result.false_alarms, result.unscored) == (1, 0, 1)
+
+
+def test_event_warned_vs_missed(db):
+    warned = _station(db, "uuid-warned")
+    edge = _station(db, "uuid-edge")  # warning exactly 30 min before: warned
+    early = _station(db, "uuid-early")  # warning 35 min before: missed
+    missed = _station(db, "uuid-missed")
+    not_returning = _station(db, "uuid-not-returning")
+    gap = _station(db, "uuid-gap")
+    occ = T0 + 20 * MIN
+    gap_occ = T0 + 120 * MIN
+    _polls(db, T0 - 60 * MIN, T0 + 160 * MIN, skip={T0 + 100 * MIN, T0 + 105 * MIN})
+    for s in (warned, edge, early, missed, not_returning, gap):
+        _snap(db, s, T0 - 60 * MIN, bikes=3, docks=3)
+    _snap(db, warned, occ, bikes=0, docks=3)
+    _snap(db, edge, occ, bikes=0, docks=3)
+    _snap(db, early, occ, bikes=0, docks=3)
+    _snap(db, missed, occ, bikes=3, docks=0)
+    _snap(db, not_returning, occ, bikes=3, docks=0, is_returning=False)  # ineligible
+    _snap(db, gap, gap_occ, bikes=0, docks=3)
+    _snap(db, warned, occ + 10 * MIN, bikes=0, docks=2)  # still 0: not a new event
+    _warn(db, warned, occ - 10 * MIN)
+    _warn(db, edge, occ - 30 * MIN)
+    _warn(db, early, occ - 35 * MIN)
+    _warn(db, missed, occ - 10 * MIN, kind="bikes")  # wrong kind: does not cover docks
+    for s in (warned, edge, early, missed, not_returning, gap):
+        _latest(db, s, polled_at=T0 + 160 * MIN)
+    db.execute("UPDATE station_latest SET last_reported = polled_at")
+
+    result = score_due(db, T0 + 165 * MIN)
+
+    rows = {
+        (station, kind): (occurred_at, was_warned, outcome)
+        for station, kind, occurred_at, was_warned, outcome in db.execute(
+            "select station, kind, occurred_at, warned, outcome from forecast_events"
+        ).fetchall()
+    }
+    assert rows == {
+        (warned, "bikes"): (occ, True, "scored"),
+        (edge, "bikes"): (occ, True, "scored"),
+        (early, "bikes"): (occ, False, "scored"),
+        (missed, "docks"): (occ, False, "scored"),
+        (gap, "bikes"): (gap_occ, False, "unscored"),
+    }
+    assert result.events == 5
+
+    # Idempotent and incremental: nothing new on a rerun.
+    assert score_due(db, T0 + 165 * MIN).events == 0
+    assert db.execute("select count(*) from forecast_events").fetchone()[0] == 5
+
+
+BACKTEST_META = {
+    "threshold": 0.5,
+    "hit_rate": 0.61,
+    "miss_rate": 0.34,
+    "checked": 1200,
+    "unscored": 40,
+    "events": 900,
+    "events_unscored": 12,
+}
+
+
+def _set_backtest(db, meta=BACKTEST_META):
+    db.execute(
+        "INSERT INTO forecast_meta (key, value) VALUES ('backtest', %s), ('threshold', %s)",
+        (Jsonb(meta), Jsonb(meta["threshold"])),
+    )
+
+
+def test_track_record_backtest_until_7_days(db):
+    station = _station(db, "uuid-a")
+    now = T0 + timedelta(days=10)
+
+    assert track_record(db, now) == {
+        "source": "none",
+        "label": "No track record yet",
+        "hit_rate": None,
+        "miss_rate": None,
+        "checked": None,
+        "unscored": None,
+        "events_unscored": None,
+        "daily": [],
+        "threshold": None,
+    }
+
+    _set_backtest(db)
+    _warn(db, station, now - timedelta(days=6, hours=23), outcome="hit")
+    _warn(db, station, now - timedelta(days=8), outcome="unscored")  # unscored doesn't start the clock
+
+    record = track_record(db, now)
+    assert record == {
+        "source": "backtest",
+        "label": "Tested on past data (Jun–Sep 2026)",
+        "hit_rate": 0.61,
+        "miss_rate": 0.34,
+        "checked": 1200,
+        "unscored": 40,
+        "events_unscored": 12,
+        "daily": [],
+        "threshold": 0.5,
+    }
+
+    _warn(db, station, now - timedelta(days=7), outcome="false_alarm")
+    assert track_record(db, now)["source"] == "live"
+
+
+def test_track_record_live_rates(db):
+    a = _station(db, "uuid-a")
+    b = _station(db, "uuid-b")
+    now = datetime(2026, 7, 20, 16, 0, tzinfo=UTC)  # 12:00 EDT, Jul 20
+    _set_backtest(db)
+    _warn(db, a, now - timedelta(days=9), outcome="hit")  # starts the clock; outside the 7 days
+    # Jul 18 (local): 1 hit, 1 false alarm. Jul 19: 1 hit, 1 unscored. Plus one pending.
+    _warn(db, a, datetime(2026, 7, 18, 14, 0, tzinfo=UTC), outcome="hit")
+    _warn(db, b, datetime(2026, 7, 18, 15, 0, tzinfo=UTC), outcome="false_alarm")
+    _warn(db, a, datetime(2026, 7, 19, 14, 0, tzinfo=UTC), outcome="hit")
+    _warn(db, b, datetime(2026, 7, 19, 15, 0, tzinfo=UTC), outcome="unscored")
+    _warn(db, b, now - 10 * MIN)  # not scored yet: not counted anywhere
+    # Events: 2 scored (1 warned, 1 missed), 1 unscored; 1 old missed one outside the window.
+    _event(db, a, datetime(2026, 7, 18, 14, 20, tzinfo=UTC), warned=True)
+    _event(db, b, datetime(2026, 7, 19, 15, 20, tzinfo=UTC), kind="docks", warned=False)
+    _event(db, b, datetime(2026, 7, 19, 18, 0, tzinfo=UTC), warned=False, outcome="unscored")
+    _event(db, a, now - timedelta(days=8), warned=False)
+
+    record = track_record(db, now)
+
+    assert record == {
+        "source": "live",
+        "label": "Last 7 days",
+        "hit_rate": 0.6667,  # 2 hits / 3 scored warnings
+        "miss_rate": 0.5,  # 1 missed / 2 scored events
+        "checked": 3,
+        "unscored": 1,
+        "events_unscored": 1,
+        "daily": [
+            {"date": "2026-07-18", "hit_rate": 0.5, "checked": 2},
+            {"date": "2026-07-19", "hit_rate": 1.0, "checked": 1},
+        ],
+        "threshold": 0.5,
+    }
+
+
+def test_purge_forecast(db):
+    station = _station(db, "uuid-a")
+    now = T0 + timedelta(days=100)
+    cutoff = now - timedelta(days=60)
+    old = _warn(db, station, cutoff - MIN, outcome="hit")
+    keep = _warn(db, station, cutoff, outcome="hit")
+    _event(db, station, cutoff - MIN)
+    _event(db, station, cutoff + MIN)
+
+    assert purge_forecast(db, cutoff) == 2
+    assert [r[0] for r in db.execute("select id from forecast_warnings").fetchall()] == [keep]
+    assert db.execute("select occurred_at from forecast_events").fetchall() == [(cutoff + MIN,)]
+    assert old != keep
+
+    # run_maintenance purges anything older than 60 days.
+    _warn(db, station, now - timedelta(days=61), outcome="hit")
+    _event(db, station, now - timedelta(days=61))
+    run_maintenance(db, Settings.from_env({"DATABASE_URL": "unused"}), now)
+    assert db.execute("select count(*) from forecast_warnings where made_at < %s", (cutoff,)).fetchone()[0] == 0
+    assert db.execute("select count(*) from forecast_events where occurred_at < %s", (cutoff,)).fetchone()[0] == 0
+
+
+def test_staleness_check_scores_and_survives_error(db, monkeypatch, caplog):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    monkeypatch.delenv("HEARTBEAT_URL", raising=False)
+    now = T0 + 35 * MIN
+    monkeypatch.setattr(cli, "utcnow", lambda: now)
+    station = _station(db, "uuid-a")
+    _polls(db, T0 - 30 * MIN, now)
+    db.execute("UPDATE polls SET feed_last_updated = polled_at")
+    _snap(db, station, T0 - 30 * MIN, bikes=3)
+    _snap(db, station, T0 + 10 * MIN, bikes=0)
+    _latest(db, station, bikes=0, polled_at=now)
+    db.execute("UPDATE station_latest SET last_reported = polled_at")
+    w = _warn(db, station, T0)
+    db.commit()
+
+    assert cli.main(["check-staleness"]) == 0
+    assert _outcome(db, w) == "hit"  # committed by the CLI, visible here
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("scoring exploded")
+
+    monkeypatch.setattr(cli, "score_due", boom)
+    with caplog.at_level(logging.WARNING, logger="opsconsole.__main__"):
+        assert cli.main(["check-staleness"]) == 0
+    assert any("scoring" in r.message and "RuntimeError" in r.message for r in caplog.records)
+
+    # A stale collection still exits 1, and scoring still runs (and can still fail safely).
+    monkeypatch.setattr(cli, "utcnow", lambda: now + timedelta(hours=2))
+    assert cli.main(["check-staleness"]) == 1

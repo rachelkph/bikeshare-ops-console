@@ -8,6 +8,12 @@ partial or malformed build never leaves the tables in a mixed state.
 ``predict_and_record`` is the live read path, called once per poll: it reads
 the current profile and threshold, computes a ``Risk`` for every eligible
 (station, kind) pair, and records the ones at or above threshold.
+
+``score_due`` (Task 5) scores warnings whose 30-minute window has closed and
+records run-out events, every 5 minutes from ``check-staleness``;
+``track_record`` turns those into the public hit / miss rates; and
+``purge_forecast`` drops rows past the retention window. The definitions
+match the offline backtest (``scripts/forecast/backtest.py``).
 """
 
 from __future__ import annotations
@@ -15,14 +21,23 @@ from __future__ import annotations
 import csv
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from opsconsole.forecast.model import Risk, eta_minutes, reason_text, run_out_probability, slot_of
+from opsconsole.config import Settings
+from opsconsole.forecast.model import (
+    HORIZON_MINUTES,
+    Risk,
+    eta_minutes,
+    reason_text,
+    run_out_probability,
+    slot_of,
+)
 
 _REQUIRED_META_KEYS = ("threshold", "profile_built_at")
 
@@ -242,3 +257,295 @@ def predict_and_record(conn: psycopg.Connection, polled_at: datetime) -> Predict
             )
 
     return PredictResult(warnings=len(risks), eligible=eligible, no_bucket=no_bucket, status="ok")
+
+
+# --- Scoring, run-out events, track record, retention (Task 5) ---------------
+
+HORIZON = timedelta(minutes=HORIZON_MINUTES)
+# A window is scored only this long after it closes, so the poll at its end
+# (and the snapshot rows it wrote) is committed before we look.
+SCORE_GRACE = timedelta(minutes=5)
+# Fewer ok polls than this in a 30-minute window (6 expected) = unscored.
+MIN_POLLS_IN_WINDOW = 5
+# One scoring run covers at most this much new time, so catching up after an
+# outage is spread over several cheap runs instead of one long one.
+MAX_SCORE_SPAN = timedelta(hours=6)
+FORECAST_RETENTION_DAYS = 60
+LIVE_AFTER = timedelta(days=7)
+TZ = ZoneInfo("America/New_York")
+
+# forecast_meta key: every window ending at or before this instant has been
+# processed (warnings scored, events recorded). Not touched by load_profile.
+_CURSOR_KEY = "scored_through"
+
+LABELS = {
+    "backtest": "Tested on past data (Jun–Sep 2026)",
+    "live": "Last 7 days",
+    "none": "No track record yet",
+}
+
+
+@dataclass(frozen=True)
+class ScoreResult:
+    hits: int
+    false_alarms: int
+    unscored: int
+    events: int
+
+
+# Warnings whose window (made_at, made_at + 30 min] closed in (lo, hi].
+# Unscored first (coverage), so a run-out seen through a gap never counts.
+_SCORE_WARNINGS_SQL = """
+WITH due AS (
+  SELECT w.id, w.station, w.kind, w.made_at, w.made_at + %(horizon)s AS win_end
+  FROM forecast_warnings w
+  WHERE w.outcome IS NULL
+    AND w.made_at > %(lo)s - %(horizon)s AND w.made_at <= %(hi)s - %(horizon)s
+),
+judged AS (
+  SELECT d.id,
+    CASE
+      WHEN (SELECT count(*) FROM polls p
+            WHERE p.ok AND p.polled_at > d.made_at AND p.polled_at <= d.win_end)
+           < %(min_polls)s
+        OR l.last_reported IS NULL
+        OR l.last_reported < d.win_end - %(stale)s
+        THEN 'unscored'
+      WHEN EXISTS (SELECT 1 FROM station_snapshots z
+                   WHERE z.station = d.station
+                     AND z.polled_at > d.made_at AND z.polled_at <= d.win_end
+                     AND CASE d.kind WHEN 'bikes' THEN z.bikes ELSE z.docks END = 0)
+        OR (SELECT CASE d.kind WHEN 'bikes' THEN z.bikes ELSE z.docks END
+            FROM station_snapshots z
+            WHERE z.station = d.station AND z.polled_at <= d.made_at
+            ORDER BY z.polled_at DESC LIMIT 1) = 0
+        THEN 'hit'
+      ELSE 'false_alarm'
+    END AS outcome
+  FROM due d
+  LEFT JOIN station_latest l ON l.station = d.station
+)
+UPDATE forecast_warnings w
+SET outcome = j.outcome, scored_at = %(now)s
+FROM judged j
+WHERE w.id = j.id
+RETURNING w.outcome
+"""
+
+# Run-out events at snapshot rows in (lo, hi]: an eligible kind (judged from
+# that row's flags) at 0 whose previous snapshot row had it > 0.
+_RECORD_EVENTS_SQL = """
+INSERT INTO forecast_events (station, kind, occurred_at, warned, outcome)
+SELECT z.station, k.kind, z.polled_at,
+  EXISTS (SELECT 1 FROM forecast_warnings w
+          WHERE w.station = z.station AND w.kind = k.kind
+            AND w.made_at >= z.polled_at - %(horizon)s AND w.made_at < z.polled_at),
+  CASE
+    WHEN (SELECT count(*) FROM polls p
+          WHERE p.ok AND p.polled_at >= z.polled_at - %(horizon)s AND p.polled_at < z.polled_at)
+         < %(min_polls)s
+      OR z.last_reported IS NULL
+      OR z.last_reported < z.polled_at - %(stale)s
+      THEN 'unscored'
+    ELSE 'scored'
+  END
+FROM station_snapshots z
+CROSS JOIN LATERAL (VALUES ('bikes', z.bikes, z.is_renting),
+                           ('docks', z.docks, z.is_returning)) AS k(kind, value, open_flag)
+JOIN LATERAL (SELECT p.bikes, p.docks FROM station_snapshots p
+              WHERE p.station = z.station AND p.polled_at < z.polled_at
+              ORDER BY p.polled_at DESC LIMIT 1) prev ON true
+WHERE z.polled_at > %(lo)s AND z.polled_at <= %(hi)s
+  AND z.is_installed IS NOT FALSE AND k.open_flag IS TRUE
+  AND k.value = 0
+  AND CASE k.kind WHEN 'bikes' THEN prev.bikes ELSE prev.docks END > 0
+ON CONFLICT (station, kind, occurred_at) DO NOTHING
+RETURNING outcome
+"""
+
+
+def score_due(
+    conn: psycopg.Connection,
+    now: datetime,
+    station_stale_minutes: int = Settings.station_stale_minutes,
+) -> ScoreResult:
+    """Score warnings whose window has closed and record run-out events.
+
+    A cursor in ``forecast_meta`` (``scored_through``) marks how far this
+    has got; each call handles windows ending in (cursor, new cursor], where
+    the new cursor is ``now - 5 min`` (at most 6 hours past the old one).
+    With no cursor yet, it starts at the first warning ever made, so
+    tracking begins when forecasting does. Everything is a bounded range
+    or an indexed lookup, so a 5-minute run stays cheap.
+
+    Warning (window ``(made_at, made_at + 30 min]``):
+
+    - ``unscored``: fewer than 5 ok polls in the window, or the station's
+      ``last_reported`` (from ``station_latest``) older than
+      ``station_stale_minutes`` at the window end;
+    - ``hit``: the kind's value is 0 at any point in the window, including a
+      0 carried in from the last snapshot row at or before ``made_at``
+      (snapshots are change-only);
+    - ``false_alarm``: otherwise.
+
+    Event: a snapshot row whose kind is 0, eligible by that row's flags
+    (``is_installed is not false`` and renting / returning), where the
+    station's previous row had it > 0. ``warned`` if a warning for that
+    station and kind has ``made_at`` in ``[occurred_at - 30 min,
+    occurred_at)``; ``unscored`` by the same coverage rule over that
+    interval, using the event row's own ``last_reported``.
+
+    Only rows with ``outcome IS NULL`` are updated and events go in with
+    ``ON CONFLICT DO NOTHING``, so reruns are harmless. Does not commit.
+    """
+    hi = now - SCORE_GRACE
+    row = conn.execute(
+        "SELECT value FROM forecast_meta WHERE key = %s", (_CURSOR_KEY,)
+    ).fetchone()
+    if row is not None:
+        lo = datetime.fromisoformat(row[0])
+    else:
+        lo = conn.execute("SELECT min(made_at) FROM forecast_warnings").fetchone()[0]
+        if lo is None:  # nothing forecast yet: nothing to score, no cursor
+            return ScoreResult(0, 0, 0, 0)
+    hi = min(hi, lo + MAX_SCORE_SPAN)
+    if hi <= lo:
+        return ScoreResult(0, 0, 0, 0)
+
+    params = {
+        "lo": lo,
+        "hi": hi,
+        "now": now,
+        "horizon": HORIZON,
+        "stale": timedelta(minutes=station_stale_minutes),
+        "min_polls": MIN_POLLS_IN_WINDOW,
+    }
+    outcomes = [r[0] for r in conn.execute(_SCORE_WARNINGS_SQL, params).fetchall()]
+    events = conn.execute(_RECORD_EVENTS_SQL, params).fetchall()
+    conn.execute(
+        "INSERT INTO forecast_meta (key, value) VALUES (%s, %s) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        (_CURSOR_KEY, Jsonb(hi.isoformat())),
+    )
+    return ScoreResult(
+        hits=outcomes.count("hit"),
+        false_alarms=outcomes.count("false_alarm"),
+        unscored=outcomes.count("unscored"),
+        events=len(events),
+    )
+
+
+def _rate(num: int, den: int) -> float | None:
+    return round(num / den, 4) if den else None
+
+
+def track_record(conn: psycopg.Connection, now: datetime, days: int = 7) -> dict:
+    """The public track record: live numbers, or the backtest's until there are 7 days.
+
+    ``source`` is ``"live"`` once some warning scored ``hit`` or
+    ``false_alarm`` was made at least 7 days before ``now``; the rates then
+    cover warnings made and events occurring in the last ``days`` days:
+
+    - ``hit_rate`` = hits / ``checked`` (warnings scored hit or false alarm);
+    - ``miss_rate`` = scored events with no warning / scored events;
+    - ``unscored`` / ``events_unscored`` = warnings / events that could not
+      be scored (shown, never dropped); warnings still waiting for their
+      window to close are not counted;
+    - ``daily``: per America/New_York date with any scored or unscored
+      warning, ``{"date", "hit_rate", "checked"}``.
+
+    Otherwise it is ``"backtest"`` with the backtest summary's numbers
+    (``forecast_meta.backtest``) and ``daily: []``, or ``"none"`` with
+    everything null when there is no backtest either. Rates are rounded to
+    4 places, like the backtest's.
+    """
+    meta = dict(
+        conn.execute(
+            "SELECT key, value FROM forecast_meta WHERE key IN ('threshold', 'backtest')"
+        ).fetchall()
+    )
+    threshold = meta.get("threshold")
+
+    live = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM forecast_warnings "
+        "WHERE outcome IN ('hit', 'false_alarm') AND made_at <= %s)",
+        (now - LIVE_AFTER,),
+    ).fetchone()[0]
+
+    if live:
+        since = now - timedelta(days=days)
+        daily_rows = conn.execute(
+            "SELECT (made_at AT TIME ZONE %(tz)s)::date AS day, "
+            "count(*) FILTER (WHERE outcome = 'hit'), "
+            "count(*) FILTER (WHERE outcome IN ('hit', 'false_alarm')), "
+            "count(*) FILTER (WHERE outcome = 'unscored') "
+            "FROM forecast_warnings "
+            "WHERE made_at >= %(since)s AND made_at <= %(now)s AND outcome IS NOT NULL "
+            "GROUP BY day ORDER BY day",
+            {"tz": str(TZ), "since": since, "now": now},
+        ).fetchall()
+        hits = sum(r[1] for r in daily_rows)
+        checked = sum(r[2] for r in daily_rows)
+        unscored = sum(r[3] for r in daily_rows)
+        events, missed, events_unscored = conn.execute(
+            "SELECT count(*) FILTER (WHERE outcome = 'scored'), "
+            "count(*) FILTER (WHERE outcome = 'scored' AND NOT warned), "
+            "count(*) FILTER (WHERE outcome = 'unscored') "
+            "FROM forecast_events WHERE occurred_at >= %s AND occurred_at <= %s",
+            (since, now),
+        ).fetchone()
+        return {
+            "source": "live",
+            "label": LABELS["live"],
+            "hit_rate": _rate(hits, checked),
+            "miss_rate": _rate(missed, events),
+            "checked": checked,
+            "unscored": unscored,
+            "events_unscored": events_unscored,
+            "daily": [
+                {"date": day.isoformat(), "hit_rate": _rate(h, c), "checked": c}
+                for day, h, c, _ in daily_rows
+            ],
+            "threshold": threshold,
+        }
+
+    backtest = meta.get("backtest")
+    if backtest is not None:
+        return {
+            "source": "backtest",
+            "label": LABELS["backtest"],
+            "hit_rate": backtest.get("hit_rate"),
+            "miss_rate": backtest.get("miss_rate"),
+            "checked": backtest.get("checked"),
+            "unscored": backtest.get("unscored"),
+            "events_unscored": backtest.get("events_unscored"),
+            "daily": [],
+            "threshold": backtest.get("threshold", threshold),
+        }
+
+    return {
+        "source": "none",
+        "label": LABELS["none"],
+        "hit_rate": None,
+        "miss_rate": None,
+        "checked": None,
+        "unscored": None,
+        "events_unscored": None,
+        "daily": [],
+        "threshold": threshold,
+    }
+
+
+def purge_forecast(conn: psycopg.Connection, cutoff: datetime) -> int:
+    """Delete warnings made and events occurring before ``cutoff``.
+
+    Returns the total rows deleted. Does not commit. ``run_maintenance``
+    calls it with ``now - FORECAST_RETENTION_DAYS``.
+    """
+    warnings = conn.execute(
+        "DELETE FROM forecast_warnings WHERE made_at < %s", (cutoff,)
+    ).rowcount
+    events = conn.execute(
+        "DELETE FROM forecast_events WHERE occurred_at < %s", (cutoff,)
+    ).rowcount
+    return warnings + events
