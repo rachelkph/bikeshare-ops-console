@@ -25,12 +25,12 @@ repo.
 | Phase | Description | Status |
 | --- | --- | --- |
 | Phase 0 | Poller | done (running on the server) |
-| Phase 0.5 | Historical backfill | not started |
+| Phase 0.5 | Historical backfill (DuckDB, on the Mac) | done |
 | Phase 1A | Operator console (alerts, API, live push, Operator tab) | done |
 | Phase 1 (Rider tab) | Live map for riders | done |
-| Phase 1 (Planner tab) | Availability forecast view | placeholder ("coming soon") |
+| Phase 1 (Planner tab) | 30-minute run-out forecast + track record | done (deploy in progress) |
 | Phase 1L | Public launch (GitHub Pages + HTTPS API on the server) | done |
-| Phase 2 | Availability forecast | not started |
+| Phase 2 | Availability forecast | done (change profile; see below) |
 | Phase 2.5 | Rider forecasts and commute check | not started |
 | Phase 3 | Rebalancing suggestions | not started |
 | Stretch | gRPC streaming, LLM operator assistant | not started |
@@ -39,6 +39,12 @@ repo.
 phase; it does not mean the deployed server has run unattended for
 multiple weeks yet — see [docs/deploy.md](docs/deploy.md) for the state of
 the server deploy.
+
+## How the Planner forecast works
+
+Every 5 minutes the server checks each station's current count against how that station usually changes at this time of day (learned from 11 months of 2-minute history), and warns when there's a 30%+ chance it hits 0 bikes or 0 open docks in the next 30 minutes. Each warning is saved and checked 30 minutes later against what really happened, and the Planner shows both the share of warnings that came true and the share of run-outs that got no warning.
+
+Tested on June–September 2026 (months never used to build or tune it): **46.6% of warnings came true and 74.2% of run-outs were warned** (25.8% missed). A gradient-boosting model was tried and was only slightly better, so the simpler method ships. Full method, numbers and limitations: [docs/forecast-backtest.md](docs/forecast-backtest.md).
 
 ## Architecture
 
