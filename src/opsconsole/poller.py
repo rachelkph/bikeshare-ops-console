@@ -23,6 +23,7 @@ import psycopg
 from opsconsole import alerts, db, feed
 from opsconsole.config import Settings
 from opsconsole.db import PollRecord
+from opsconsole.forecast import store as forecast_store
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ def run_once(
     skipped = 0
     alerts_opened: int | None = None
     alerts_closed: int | None = None
+    forecast_warnings: int | None = None
 
     try:
         status_payload = feed.fetch_json(
@@ -113,6 +115,17 @@ def run_once(
         except Exception as exc:  # noqa: BLE001 - any rule failure is non-fatal
             logger.warning("alert evaluation failed: %s: %s", type(exc).__name__, exc)
 
+        try:
+            # A savepoint, like alerts above: a forecasting bug or a
+            # transient DB error must not abort the whole poll's
+            # transaction, or the notify/record_poll/commit below would
+            # all fail.
+            with conn.transaction():
+                predict_result = forecast_store.predict_and_record(conn, polled_at)
+            forecast_warnings = predict_result.warnings
+        except Exception as exc:  # noqa: BLE001 - any forecast failure is non-fatal
+            logger.warning("forecast prediction failed: %s: %s", type(exc).__name__, exc)
+
         conn.execute(
             "SELECT pg_notify(%s, %s)",
             (POLL_CHANNEL, json.dumps({"polled_at": polled_at.isoformat()})),
@@ -153,7 +166,8 @@ def run_once(
 
     logger.info(
         "poll %s: stations_seen=%s rows_inserted=%s duplicates=%d skipped=%d "
-        "feed_last_updated=%s duration_ms=%s alerts_opened=%s alerts_closed=%s",
+        "feed_last_updated=%s duration_ms=%s alerts_opened=%s alerts_closed=%s "
+        "forecast_warnings=%s",
         "ok" if rec.ok else "failed",
         rec.stations_seen,
         rec.rows_inserted,
@@ -163,6 +177,7 @@ def run_once(
         rec.duration_ms,
         alerts_opened,
         alerts_closed,
+        forecast_warnings,
     )
     return rec
 

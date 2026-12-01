@@ -1,12 +1,19 @@
 import csv
 import json
+from datetime import UTC, datetime
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
-from opsconsole.forecast.store import ProfileLoadError, load_profile
+from opsconsole.forecast.model import slot_of
+from opsconsole.forecast.store import ProfileLoadError, load_profile, predict_and_record
 
 pytestmark = pytest.mark.db
+
+# Wed, 17:40 EDT -> day_type 0 (weekday), slot 70.
+POLLED_AT = datetime(2026, 7, 15, 21, 40, tzinfo=UTC)
+DAY_TYPE, SLOT = slot_of(POLLED_AT)
 
 ARRAY_15 = "{" + ",".join(f"{0.9 - 0.05 * i:.2f}" for i in range(15)) + "}"
 ARRAY_14 = "{" + ",".join(f"{0.9 - 0.05 * i:.2f}" for i in range(14)) + "}"
@@ -119,3 +126,176 @@ def test_load_profile_missing_required_meta_key_raises_and_loads_nothing(db, tmp
 
     assert db.execute("select count(*) from forecast_profile").fetchone()[0] == 0
     assert db.execute("select count(*) from forecast_meta").fetchone()[0] == 0
+
+
+# --- predict_and_record -----------------------------------------------------
+
+
+def _station(db, station_id):
+    return db.execute(
+        "INSERT INTO stations (station_id) VALUES (%s) RETURNING id", (station_id,)
+    ).fetchone()[0]
+
+
+def _latest(
+    db,
+    station,
+    bikes=5,
+    docks=5,
+    is_installed=True,
+    is_renting=True,
+    is_returning=True,
+    polled_at=POLLED_AT,
+):
+    db.execute(
+        "INSERT INTO station_latest "
+        "(station, polled_at, bikes, docks, is_installed, is_renting, is_returning) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (station, polled_at, bikes, docks, is_installed, is_renting, is_returning),
+    )
+
+
+def _profile(
+    db,
+    station,
+    day_type=DAY_TYPE,
+    slot=SLOT,
+    n=25,
+    bikes_drop_ge=None,
+    docks_drop_ge=None,
+    bikes_net_median=-6.0,
+    docks_net_median=3.0,
+):
+    db.execute(
+        "INSERT INTO forecast_profile "
+        "(station, day_type, slot, n, bikes_drop_ge, docks_drop_ge, "
+        "bikes_net_median, docks_net_median) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            station,
+            day_type,
+            slot,
+            n,
+            bikes_drop_ge or [0.9] * 15,
+            docks_drop_ge or [0.1] * 15,
+            bikes_net_median,
+            docks_net_median,
+        ),
+    )
+
+
+def _set_threshold(db, threshold):
+    db.execute("INSERT INTO forecast_meta (key, value) VALUES ('threshold', %s)", (Jsonb(threshold),))
+
+
+def test_predict_without_profile_is_noop(db):
+    station = _station(db, "uuid-a")
+    _latest(db, station)
+    # No forecast_meta row at all (profile never loaded).
+    db.commit()
+
+    result = predict_and_record(db, POLLED_AT)
+
+    assert result.status == "no_profile"
+    assert result.warnings == 0
+    assert result.eligible == 0
+    assert result.no_bucket == 0
+    assert db.execute("select count(*) from forecast_warnings").fetchone()[0] == 0
+
+
+def test_predicts_bikes_and_docks_with_eligibility(db):
+    both = _station(db, "uuid-both")
+    _latest(db, both, bikes=3, docks=2, is_renting=True, is_returning=True)
+    _profile(db, both, docks_drop_ge=[0.9] * 15)  # both kinds have a high enough drop_ge to warn
+
+    not_renting = _station(db, "uuid-not-renting")
+    _latest(db, not_renting, bikes=3, docks=2, is_renting=False, is_returning=True)
+    _profile(db, not_renting, docks_drop_ge=[0.9] * 15)
+
+    not_returning = _station(db, "uuid-not-returning")
+    _latest(db, not_returning, bikes=3, docks=2, is_renting=True, is_returning=False)
+    _profile(db, not_returning)
+
+    already_zero = _station(db, "uuid-already-zero")
+    _latest(db, already_zero, bikes=0, docks=5, is_renting=True, is_returning=True)
+    # docks_drop_ge stays low (0.1) so the open-dock side never crosses the threshold.
+    _profile(db, already_zero)
+
+    _set_threshold(db, 0.5)
+    db.commit()
+
+    result = predict_and_record(db, POLLED_AT)
+
+    assert result.status == "ok"
+    assert result.eligible == 6  # 2 kinds x 4 stations, minus the 2 ineligible kinds
+    assert result.warnings == 4
+
+    rows = {
+        (station, kind)
+        for station, kind in db.execute("select station, kind from forecast_warnings").fetchall()
+    }
+    assert (both, "bikes") in rows
+    assert (both, "docks") in rows
+    assert (not_renting, "bikes") not in rows  # is_renting=False
+    assert (not_renting, "docks") in rows
+    assert (not_returning, "docks") not in rows  # is_returning=False
+    assert (not_returning, "bikes") in rows
+    assert (already_zero, "bikes") not in rows  # already 0, never forecast
+    assert (already_zero, "docks") not in rows  # docks_drop_ge too low
+
+
+def test_station_without_bucket_skipped(db):
+    station = _station(db, "uuid-a")
+    _latest(db, station)
+    # No forecast_profile row for this station/slot at all.
+    _set_threshold(db, 0.5)
+    db.commit()
+
+    result = predict_and_record(db, POLLED_AT)
+
+    assert result.status == "ok"
+    assert result.no_bucket == 1
+    assert result.eligible == 0
+    assert result.warnings == 0
+
+
+def test_threshold_from_meta(db):
+    station = _station(db, "uuid-a")
+    _latest(db, station, bikes=3, docks=5)
+    _profile(db, station, bikes_drop_ge=[0.6] * 15)
+    _set_threshold(db, 0.9)
+    db.commit()
+
+    below = predict_and_record(db, POLLED_AT)
+    assert below.status == "ok"
+    assert below.warnings == 0  # 0.6 < 0.9
+
+    db.execute("UPDATE forecast_meta SET value = %s WHERE key = 'threshold'", (Jsonb(0.5),))
+    db.commit()
+
+    above = predict_and_record(db, POLLED_AT)
+    assert above.warnings == 1  # 0.6 >= 0.5
+
+
+def test_threshold_exact_match_produces_warning(db):
+    """A stored share exactly equal to the threshold must still warn.
+
+    Profile arrays are Postgres real (float4); comparing with a plain ``>=``
+    on a value recomputed at double precision risks a stored share like 0.7
+    landing a hair below the threshold. ``round(p, 4) >= threshold`` is the
+    guard against that, and this pins the exact-match case either way.
+    """
+    station = _station(db, "uuid-a")
+    _latest(db, station, bikes=3, docks=5)
+    drop_ge = [0.9, 0.8, 0.7] + [0.1] * 12  # index 2 (k=3) == 0.7
+    _profile(db, station, bikes_drop_ge=drop_ge, docks_drop_ge=[0.1] * 15)
+    _set_threshold(db, 0.7)
+    db.commit()
+
+    result = predict_and_record(db, POLLED_AT)
+
+    assert result.warnings == 1
+    row = db.execute(
+        "select probability from forecast_warnings where station = %s and kind = 'bikes'",
+        (station,),
+    ).fetchone()
+    assert row is not None

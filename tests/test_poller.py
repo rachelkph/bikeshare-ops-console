@@ -208,3 +208,15 @@ def test_rule_error_does_not_fail_poll(db, status_payload, info_payload, monkeyp
 
     assert rec.ok
     assert db.execute("select count(*) from station_latest").fetchone()[0] == 3
+
+
+def test_poll_survives_forecast_error(db, status_payload, info_payload, monkeypatch):
+    def boom(conn, polled_at):
+        conn.execute("select 1/0")
+
+    monkeypatch.setattr(poller.forecast_store, "predict_and_record", boom)
+
+    rec = run_once(db, feeds(status_payload, info_payload), SETTINGS, PollerState(), now=lambda: T0)
+
+    assert rec.ok
+    assert db.execute("select count(*) from station_latest").fetchone()[0] == 3
