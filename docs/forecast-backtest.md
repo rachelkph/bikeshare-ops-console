@@ -13,7 +13,7 @@ The forecast is a statistical **change profile**, not machine learning.
 2. **Every 5 minutes, look up the current count.** A station with 3 bikes runs out if it loses at least 3. The chance of that comes straight from the table.
 3. **Warn if the chance is 30% or higher.** Each warning gets:
    - a rough time: the current count divided by the usual 30-minute loss, rounded to 5 minutes;
-   - a plain-English reason, e.g. "3 bikes now, usually loses ~6 in the next 30 min on weekdays around 5:30 pm".
+   - a plain-English reason built from the same chance, e.g. "1 bike left. On weekdays around 1:00 pm, this station loses 1 or more bikes within 30 min 58% of the time."
 
 A station that is already empty or full doesn't get a forecast. It's already on the Operator tab.
 

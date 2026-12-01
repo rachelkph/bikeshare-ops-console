@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+import pytest
+
 from opsconsole.forecast.model import (
     eta_minutes,
     reason_text,
@@ -39,9 +41,32 @@ def test_eta():
 
 
 def test_reason_text():
-    assert reason_text("bikes", 3, -6.2, 0, 70) == (
-        "3 bikes now, usually loses ~6 in the next 30 min on weekdays around 5:30 pm"
+    assert reason_text("bikes", 1, 0.58, 0, 52) == (
+        "1 bike left. On weekdays around 1:00 pm, this station loses 1 or more bikes "
+        "within 30 min 58% of the time."
     )
-    assert reason_text("docks", 2, -5.0, 1, 36) == (
-        "2 open docks now, usually fills ~5 in the next 30 min on weekends around 9:00 am"
+    assert reason_text("docks", 2, 0.41, 1, 36) == (
+        "2 open docks left. On weekends around 9:00 am, this station fills 2 or more docks "
+        "within 30 min 41% of the time."
     )
+    assert reason_text("bikes", 3, 0.3, 0, 0) == (
+        "3 bikes left. On weekdays around 12:00 am, this station loses 3 or more bikes "
+        "within 30 min 30% of the time."
+    )
+    # Half up, like the UI's Math.round: 12.5 -> 13 (Python's round() would give 12).
+    assert reason_text("bikes", 2, 0.125, 0, 0).endswith(" 13% of the time.")
+    assert reason_text("docks", 1, 0.999, 0, 95).startswith("1 open dock left. ")
+    assert reason_text("docks", 1, 0.999, 0, 95).endswith(
+        "11:45 pm, this station fills 1 or more docks within 30 min 100% of the time."
+    )
+
+
+def test_reason_text_rejects_bad_input():
+    with pytest.raises(ValueError, match="kind"):
+        reason_text("scooters", 1, 0.5, 0, 10)
+    with pytest.raises(ValueError, match="slot"):
+        reason_text("bikes", 1, 0.5, 0, 96)
+    with pytest.raises(ValueError, match="slot"):
+        reason_text("bikes", 1, 0.5, 0, -1)
+    with pytest.raises(ValueError, match="day_type"):
+        reason_text("bikes", 1, 0.5, 2, 10)

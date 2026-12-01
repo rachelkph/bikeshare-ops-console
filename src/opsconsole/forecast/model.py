@@ -9,6 +9,7 @@ both callers can import it without pulling in psycopg or duckdb.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -71,7 +72,10 @@ def eta_minutes(current: int, net_median: float) -> int:
 
 _DAY_TYPE_TEXT = {0: "weekdays", 1: "weekends"}
 _VERB = {"bikes": "loses", "docks": "fills"}
-_NOUN = {"bikes": "bikes", "docks": "open docks"}
+# (singular, plural) for the current count; the "N or more" part is always plural.
+_NOUN = {"bikes": ("bike", "bikes"), "docks": ("open dock", "open docks")}
+_MORE_NOUN = {"bikes": "bikes", "docks": "docks"}
+_SLOTS_PER_DAY = 24 * 60 // _SLOT_MINUTES
 
 
 def _slot_clock(slot: int) -> str:
@@ -82,20 +86,29 @@ def _slot_clock(slot: int) -> str:
     return f"{hour12}:{minute:02d} {period}"
 
 
-def reason_text(
-    kind: str, current: int, net_median: float, day_type: int, slot: int
-) -> str:
-    """Operator-facing reason, e.g. "3 bikes now, usually loses ~6 in the next 30 min on weekdays around 5:30 pm".
+def reason_text(kind: str, current: int, probability: float, day_type: int, slot: int) -> str:
+    """Operator-facing reason, built from the same probability the warning uses.
 
-    ``kind`` is "bikes" or "docks". For docks, ``net_median`` is the median
-    change in *open docks*, so a negative value means docks are filling.
+    E.g. ``"1 bike left. On weekdays around 1:00 pm, this station loses 1 or
+    more bikes within 30 min 58% of the time."`` ``kind`` is "bikes" or
+    "docks"; the percent is ``probability * 100`` rounded half up, exactly like
+    the Planner's ``formatPercent`` (JS ``Math.round``), so the reason and
+    the row's "N% chance" always agree. Raises
+    ``ValueError`` for an unknown ``kind`` or ``day_type``, or a ``slot``
+    outside 0..95.
     """
-    amount = round(abs(net_median))
-    day_text = _DAY_TYPE_TEXT[day_type]
-    clock = _slot_clock(slot)
+    if kind not in _VERB:
+        raise ValueError(f"kind must be 'bikes' or 'docks', got {kind!r}")
+    if day_type not in _DAY_TYPE_TEXT:
+        raise ValueError(f"day_type must be 0 (weekday) or 1 (weekend), got {day_type!r}")
+    if not 0 <= slot < _SLOTS_PER_DAY:
+        raise ValueError(f"slot must be 0..{_SLOTS_PER_DAY - 1}, got {slot!r}")
+    singular, plural = _NOUN[kind]
+    noun = singular if current == 1 else plural
     return (
-        f"{current} {_NOUN[kind]} now, usually {_VERB[kind]} ~{amount} "
-        f"in the next {HORIZON_MINUTES} min on {day_text} around {clock}"
+        f"{current} {noun} left. On {_DAY_TYPE_TEXT[day_type]} around {_slot_clock(slot)}, "
+        f"this station {_VERB[kind]} {current} or more {_MORE_NOUN[kind]} within "
+        f"{HORIZON_MINUTES} min {math.floor(probability * 100 + 0.5)}% of the time."
     )
 
 

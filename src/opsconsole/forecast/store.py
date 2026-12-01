@@ -241,7 +241,7 @@ def predict_and_record(conn: psycopg.Connection, polled_at: datetime) -> Predict
                     kind=kind,
                     probability=probability,
                     eta_minutes=eta_minutes(current, float(net_median)),
-                    reason=reason_text(kind, current, float(net_median), day_type, slot),
+                    reason=reason_text(kind, current, probability, day_type, slot),
                     current=current,
                 )
             )
