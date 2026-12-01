@@ -33,6 +33,7 @@ from opsconsole.api.live import (
 )
 from opsconsole.auth import issue_token, verify_password, verify_token
 from opsconsole.config import Settings
+from opsconsole.forecast.store import track_record
 from opsconsole.ratelimit import RateLimiter, RateLimitMiddleware
 
 logger = logging.getLogger(__name__)
@@ -187,6 +188,16 @@ def create_app(
         if result is None:
             raise HTTPException(status_code=404, detail=f"unknown station {station_id!r}")
         return result
+
+    @app.get("/api/forecast")
+    def forecast() -> dict:
+        with pool.connection() as conn:
+            return queries.forecast(conn)
+
+    @app.get("/api/forecast/track-record")
+    def forecast_track_record() -> dict:
+        with pool.connection() as conn:
+            return track_record(conn, clock())
 
     @app.get("/api/exceptions")
     def exceptions_list(status: Literal["open"] = Query("open")) -> dict:

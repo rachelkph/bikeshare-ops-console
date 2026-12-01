@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from conftest import st
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from opsconsole import db as db_module
@@ -442,3 +443,135 @@ def test_live_state_with_many_closed_exceptions(db, client, seeded):
     ).fetchone()
     loops = _exception_scan_loops(plan["Plan"])
     assert loops and all(n == 1 for n in loops), loops
+
+
+# --- /api/forecast, /api/forecast/track-record (Task 6) ---------------------
+
+BACKTEST_META = {
+    "threshold": 0.5,
+    "hit_rate": 0.61,
+    "miss_rate": 0.34,
+    "checked": 1200,
+    "unscored": 40,
+    "events": 900,
+    "events_unscored": 12,
+}
+
+
+def _forecast_station(db, station_id, name="Station", lat=1.0, lon=2.0):
+    return db.execute(
+        "INSERT INTO stations (station_id, name, lat, lon) VALUES (%s, %s, %s, %s) "
+        "RETURNING id",
+        (station_id, name, lat, lon),
+    ).fetchone()[0]
+
+
+def _forecast_latest(db, station, bikes=5, docks=5):
+    db.execute(
+        "INSERT INTO station_latest (station, polled_at, bikes, docks, is_installed, "
+        "is_renting, is_returning) VALUES (%s, %s, %s, %s, true, true, true)",
+        (station, T, bikes, docks),
+    )
+
+
+def _forecast_warning(db, station, made_at, kind="bikes", probability=0.8, eta_minutes=20, reason="r"):
+    db.execute(
+        "INSERT INTO forecast_warnings (made_at, station, kind, probability, eta_minutes, reason) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (made_at, station, kind, probability, eta_minutes, reason),
+    )
+
+
+def _set_threshold(db, threshold=0.5):
+    db.execute("INSERT INTO forecast_meta (key, value) VALUES ('threshold', %s)", (Jsonb(threshold),))
+
+
+def test_forecast_no_profile(client):
+    r = client.get("/api/forecast")
+    assert r.status_code == 200
+    assert r.json() == {"status": "no_profile", "made_at": None, "threshold": None, "items": []}
+
+
+def test_forecast_items_from_latest_run(db, client):
+    _set_threshold(db, 0.5)
+    a = _forecast_station(db, "a", name="A", lat=1.0, lon=1.0)
+    b = _forecast_station(db, "b", name="B", lat=2.0, lon=2.0)
+    c = _forecast_station(db, "c", name="C", lat=3.0, lon=3.0)
+    d = _forecast_station(db, "d", name="D", lat=4.0, lon=4.0)
+    for s, bikes, docks in ((a, 1, 9), (b, 1, 9), (c, 1, 9), (d, 1, 9)):
+        _forecast_latest(db, s, bikes=bikes, docks=docks)
+
+    # An older run: excluded even though it scores higher than anything kept.
+    db_module.record_poll(db, db_module.PollRecord(polled_at=T - m(10), ok=True))
+    _forecast_warning(db, a, T - m(10), kind="bikes", probability=0.99, eta_minutes=1)
+
+    db_module.record_poll(db, db_module.PollRecord(polled_at=T, ok=True))
+    # Docks, lowest-priority bucket: sorts after every bikes item.
+    _forecast_warning(db, a, T, kind="docks", probability=0.6, eta_minutes=15, reason="a docks")
+    # Two bikes items sharing eta_minutes=10: higher probability sorts first.
+    _forecast_warning(db, b, T, kind="bikes", probability=0.9, eta_minutes=10, reason="b bikes")
+    _forecast_warning(db, c, T, kind="bikes", probability=0.6666667, eta_minutes=10, reason="c bikes")
+    # Soonest eta_minutes among bikes: sorts first overall.
+    _forecast_warning(db, d, T, kind="bikes", probability=0.5, eta_minutes=5, reason="d bikes")
+    db.commit()
+
+    r = client.get("/api/forecast")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    assert body["made_at"] == T.isoformat()
+    assert body["threshold"] == 0.5
+    # d (eta 5) first; then the eta-10 pair with the higher probability (b)
+    # before the lower one (c); docks (a) last regardless of probability.
+    assert [i["station_id"] for i in body["items"]] == ["d", "b", "c", "a"]
+    assert [i["kind"] for i in body["items"]] == ["bikes", "bikes", "bikes", "docks"]
+
+    c_item = body["items"][2]
+    assert c_item["station_id"] == "c"
+    assert c_item["name"] == "C"
+    assert c_item["lat"] == 3.0
+    assert c_item["lon"] == 3.0
+    assert c_item["eta_minutes"] == 10
+    assert c_item["reason"] == "c bikes"
+    assert c_item["bikes"] == 1
+    assert c_item["docks"] == 9
+    # probability rounds to 4 places (it's stored as real/float4).
+    assert c_item["probability"] == 0.6667
+
+
+def test_forecast_latest_poll_with_zero_warnings_is_empty(db, client):
+    """A poll that predicted nothing shows an empty list, not the prior poll's warnings."""
+    _set_threshold(db, 0.5)
+    a = _forecast_station(db, "a")
+    _forecast_latest(db, a)
+    db_module.record_poll(db, db_module.PollRecord(polled_at=T - m(10), ok=True))
+    _forecast_warning(db, a, T - m(10))
+    db_module.record_poll(db, db_module.PollRecord(polled_at=T, ok=True))  # no warnings this poll
+    db.commit()
+
+    body = client.get("/api/forecast").json()
+    assert body["status"] == "ok"
+    assert body["made_at"] == T.isoformat()
+    assert body["items"] == []
+
+
+def test_track_record_endpoint_shapes(db, client):
+    db.execute(
+        "INSERT INTO forecast_meta (key, value) VALUES ('backtest', %s), ('threshold', %s)",
+        (Jsonb(BACKTEST_META), Jsonb(BACKTEST_META["threshold"])),
+    )
+    db.commit()
+
+    r = client.get("/api/forecast/track-record")
+    assert r.status_code == 200
+    assert r.json() == {
+        "source": "backtest",
+        "label": "Tested on past data (Jun–Sep 2026)",
+        "hit_rate": 0.61,
+        "miss_rate": 0.34,
+        "checked": 1200,
+        "unscored": 40,
+        "events_unscored": 12,
+        "daily": [],
+        "threshold": 0.5,
+    }

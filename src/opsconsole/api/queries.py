@@ -103,6 +103,66 @@ ORDER BY polled_at ASC
 """
 
 
+_FORECAST_THRESHOLD_SQL = "SELECT value FROM forecast_meta WHERE key = 'threshold'"
+
+# Bikes before docks (the boolean compares false < true), then soonest
+# eta_minutes, then the riskier (higher-probability) warning first.
+_FORECAST_ITEMS_SQL = """
+SELECT s.station_id, s.name, s.lat, s.lon, w.kind, w.probability, w.eta_minutes, w.reason,
+       l.bikes, l.docks
+FROM forecast_warnings w
+JOIN stations s ON s.id = w.station
+LEFT JOIN station_latest l ON l.station = w.station
+WHERE w.made_at = %(made_at)s
+ORDER BY (w.kind = 'docks'), w.eta_minutes ASC, w.probability DESC
+"""
+
+
+def _forecast_item_json(row: tuple) -> dict:
+    station_id, name, lat, lon, kind, probability, eta_minutes, reason, bikes, docks = row
+    return {
+        "station_id": station_id,
+        "name": name,
+        "lat": lat,
+        "lon": lon,
+        "kind": kind,
+        "probability": round(probability, 4),
+        "eta_minutes": eta_minutes,
+        "reason": reason,
+        "bikes": bikes,
+        "docks": docks,
+    }
+
+
+def forecast(conn: psycopg.Connection) -> dict:
+    """The ``/api/forecast`` body: the latest poll's run-out warnings.
+
+    No ``threshold`` meta row (no profile ever loaded) means ``"no_profile"``
+    with everything else null/empty. Otherwise ``made_at`` is the latest ok
+    poll's ``polled_at`` -- not the latest ``forecast_warnings.made_at`` --
+    so a poll that predicted zero warnings reports an empty list rather than
+    carrying over the previous poll's. ``probability`` is rounded to 4
+    places (it's stored as ``real``/float4).
+    """
+    threshold_row = conn.execute(_FORECAST_THRESHOLD_SQL).fetchone()
+    if threshold_row is None:
+        return {"status": "no_profile", "made_at": None, "threshold": None, "items": []}
+    threshold = float(threshold_row[0])
+
+    poll_row = conn.execute(_LATEST_OK_POLL_SQL).fetchone()
+    if poll_row is None:
+        return {"status": "ok", "made_at": None, "threshold": threshold, "items": []}
+    made_at = poll_row[0]
+
+    rows = conn.execute(_FORECAST_ITEMS_SQL, {"made_at": made_at}).fetchall()
+    return {
+        "status": "ok",
+        "made_at": made_at.isoformat(),
+        "threshold": threshold,
+        "items": [_forecast_item_json(row) for row in rows],
+    }
+
+
 def station_history(
     conn: psycopg.Connection, station_id: str, hours: int, *, now: datetime
 ) -> dict | None:
