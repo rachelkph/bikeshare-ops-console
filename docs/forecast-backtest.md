@@ -58,7 +58,34 @@ The rule fixed before testing: pick the threshold with the best hit rate minus m
 | Unscored warnings / run-outs | 830 / 0 |
 | Warnings per day | about 36,000 (about 125 at any 5-minute check) |
 
-In plain words: about **3 of every 4 run-outs got a warning first**, and **just under half of all warnings came true** within 30 minutes. Many "run-outs" are short: a station touches 0 and recovers minutes later. That is part of why both numbers look the way they do.
+In plain words: about **3 of every 4 run-outs got a warning first**, and **just under half of all warnings came true** within 30 minutes. Many "run-outs" are short: a station touches 0 and recovers minutes later. That is part of why both numbers look the way they do. Each 5-minute check counts as a separate warning, so a station flagged for an hour counts 12 times.
+
+### Compared with a simple rule
+
+Is the profile better than just "warn when a station has k or fewer bikes (or open docks) left"? The rule was given the same chance to tune: k was picked from 1–3 on May with the same objective, then scored on the same test months.
+
+| Method | Hit rate | Miss rate | Hit − miss | Warnings |
+|---|---|---|---|---|
+| Change profile (shipped) | 46.6% | 25.8% | 0.208 | 4.28 million |
+| Simple rule, k = 2 | 20.1% | 3.3% | 0.168 | 16.4 million |
+
+The simple rule catches almost every run-out, because nearly every run-out starts from 1–2 bikes. But it warns almost **4 times as often**, and only about 1 in 5 of its warnings comes true. The profile warns at about a quarter of the rule's volume and more than doubles its hit rate, at the cost of missing about a quarter of run-outs. On the agreed measure (hit − miss) the profile is ahead by 0.04, a modest margin. Most of its value is in telling which low stations will actually run out.
+
+### Does "N% chance" mean N%?
+
+Hit rate on the test months, grouped by the chance the forecast gave:
+
+| Chance shown | Warnings | Came true |
+|---|---|---|
+| 30–40% | 1,444,111 | 35.8% |
+| 40–50% | 1,034,845 | 43.6% |
+| 50–60% | 781,985 | 50.6% |
+| 60–70% | 585,258 | 57.5% |
+| 70–80% | 311,664 | 65.5% |
+| 80–90% | 102,537 | 72.9% |
+| 90–100% | 19,237 | 79.9% |
+
+Higher chances do come true more often, and the middle range is close to what the page says. Above about 60%, the forecast is **overconfident** by 5–15 points (a "90%+" warning came true 80% of the time), so the Planner's percentages should be read as a ranking more than an exact probability.
 
 ## Was a machine-learning model better?
 
@@ -69,7 +96,7 @@ The plan set a bar before testing: if fewer than half of the warnings came true,
 | Change profile (shipped) | 46.6% | 25.8% | 0.208 |
 | Gradient boosting | 50.2% | 24.0% | 0.263 |
 
-The model was better by **0.055**, short of the 0.10 bar, so the simpler profile ships. Almost all of the model's skill came from the profile's own chance and the current count. Recent momentum added very little.
+The model was better by **0.055** (5.5 points on hit − miss), below the 10-point bar set before testing, so the simpler profile ships. Almost all of the model's skill came from the profile's own chance and the current count. Recent momentum added very little.
 
 ## Limitations
 
