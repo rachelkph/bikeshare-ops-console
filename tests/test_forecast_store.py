@@ -17,7 +17,9 @@ from opsconsole.forecast.store import (
     load_profile,
     predict_and_record,
     purge_forecast,
+    refresh_track_record,
     score_due,
+    stored_track_record,
     track_record,
 )
 from opsconsole.maintenance import run_maintenance
@@ -693,6 +695,58 @@ def test_track_record_live_rates(db):
     }
 
 
+def _stored(db):
+    row = db.execute("select value from forecast_meta where key = 'track_record'").fetchone()
+    return None if row is None else row[0]
+
+
+def test_refresh_track_record_stores_it_with_computed_at(db):
+    station = _station(db, "uuid-a")
+    now = T0 + timedelta(days=10)
+    _set_backtest(db)
+
+    record = refresh_track_record(db, now)
+
+    assert record == {**track_record(db, now), "computed_at": now.isoformat()}
+    assert _stored(db) == record
+    assert stored_track_record(db, now + timedelta(days=30)) == record  # read back, not recomputed
+
+    # A second refresh replaces it.
+    _warn(db, station, now - timedelta(days=8), outcome="hit")
+    later = now + 5 * MIN
+    assert refresh_track_record(db, later)["source"] == "live"
+    assert _stored(db)["computed_at"] == later.isoformat()
+
+
+def test_stored_track_record_falls_back_to_computing(db):
+    now = T0 + timedelta(days=10)
+    _set_backtest(db)
+
+    record = stored_track_record(db, now)
+
+    assert record == {**track_record(db, now), "computed_at": now.isoformat()}
+    assert _stored(db) is None  # a read never writes
+
+
+def test_load_profile_refreshes_the_stored_track_record(db, tmp_path):
+    db.execute("insert into stations (station_id) values ('uuid-a')")
+    db.execute(
+        "INSERT INTO forecast_meta (key, value) VALUES ('track_record', %s)",
+        (Jsonb({"source": "none", "label": "No track record yet"}),),
+    )
+    db.commit()
+    profile = tmp_path / "profile.csv"
+    meta = tmp_path / "meta.json"
+    write_csv(profile, [_row("uuid-a")])
+    write_meta(meta, threshold=0.3, hit_rate=0.47, miss_rate=0.26, test=["2026-06-01", "2026-09-28"])
+
+    load_profile(db, profile, meta)
+
+    stored = _stored(db)
+    assert stored["source"] == "backtest"
+    assert (stored["hit_rate"], stored["miss_rate"], stored["threshold"]) == (0.47, 0.26, 0.3)
+
+
 def test_purge_forecast(db):
     station = _station(db, "uuid-a")
     now = T0 + timedelta(days=100)
@@ -731,6 +785,8 @@ def test_staleness_check_scores_and_survives_error(db, monkeypatch, caplog):
 
     assert cli.main(["check-staleness"]) == 0
     assert _outcome(db, w) == "hit"  # committed by the CLI, visible here
+    # The scoring run also stores the track record, computed once for the API.
+    assert _stored(db) == {**track_record(db, now), "computed_at": now.isoformat()}
 
     def boom(*args, **kwargs):
         raise RuntimeError("scoring exploded")
@@ -743,3 +799,29 @@ def test_staleness_check_scores_and_survives_error(db, monkeypatch, caplog):
     # A stale collection still exits 1, and scoring still runs (and can still fail safely).
     monkeypatch.setattr(cli, "utcnow", lambda: now + timedelta(hours=2))
     assert cli.main(["check-staleness"]) == 1
+
+
+def test_staleness_check_keeps_scores_when_the_track_record_fails(db, monkeypatch, caplog):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    monkeypatch.delenv("HEARTBEAT_URL", raising=False)
+    now = T0 + 35 * MIN
+    monkeypatch.setattr(cli, "utcnow", lambda: now)
+    station = _station(db, "uuid-a")
+    _polls(db, T0 - 30 * MIN, now)
+    db.execute("UPDATE polls SET feed_last_updated = polled_at")
+    _snap(db, station, T0 - 30 * MIN, bikes=3)
+    _snap(db, station, T0 + 10 * MIN, bikes=0)
+    _latest(db, station, bikes=0, polled_at=now)
+    db.execute("UPDATE station_latest SET last_reported = polled_at")
+    w = _warn(db, station, T0)
+    db.commit()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("track record exploded")
+
+    monkeypatch.setattr(cli, "refresh_track_record", boom)
+    with caplog.at_level(logging.WARNING, logger="opsconsole.__main__"):
+        assert cli.main(["check-staleness"]) == 0
+    assert _outcome(db, w) == "hit"  # the scores were committed first
+    assert _stored(db) is None
+    assert any("track record" in r.message and "RuntimeError" in r.message for r in caplog.records)

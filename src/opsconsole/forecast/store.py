@@ -11,7 +11,9 @@ the current profile and threshold, computes a ``Risk`` for every eligible
 
 ``score_due`` (Task 5) scores warnings whose 30-minute window has closed and
 records run-out events, every 5 minutes from ``check-staleness``;
-``track_record`` turns those into the public hit / miss rates; and
+``track_record`` turns those into the public hit / miss rates, which
+``refresh_track_record`` stores once per scoring run (and per profile load)
+for the API to read back with ``stored_track_record``; and
 ``purge_forecast`` drops rows past the retention window. The definitions
 match the offline backtest (``scripts/forecast/backtest.py``).
 """
@@ -21,7 +23,7 @@ from __future__ import annotations
 import csv
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -62,7 +64,12 @@ class LoadResult:
     unknown_stations: int
 
 
-def load_profile(conn: psycopg.Connection, profile_csv: Path, meta_json: Path) -> LoadResult:
+def load_profile(
+    conn: psycopg.Connection,
+    profile_csv: Path,
+    meta_json: Path,
+    now: datetime | None = None,
+) -> LoadResult:
     """Replace ``forecast_profile`` and ``forecast_meta`` from a build's output.
 
     ``profile_csv`` columns: ``station_id`` (feed UUID), ``day_type``,
@@ -74,7 +81,10 @@ def load_profile(conn: psycopg.Connection, profile_csv: Path, meta_json: Path) -
     ``meta_json`` must have top-level ``threshold`` (number) and
     ``profile_built_at`` (ISO string) keys; ``forecast_meta.backtest`` is
     set to the whole decoded object. A missing required key raises
-    ``ProfileLoadError`` before anything is touched.
+    ``ProfileLoadError`` before anything is touched. The stored track
+    record is refreshed (``refresh_track_record`` at ``now``, default the
+    current time) in the same transaction, so new backtest numbers show up
+    right away.
 
     Everything else happens in one transaction: a bad CSV (e.g. a
     drop_ge array of the wrong length, caught by forecast_profile's CHECK
@@ -142,6 +152,8 @@ def load_profile(conn: psycopg.Connection, profile_csv: Path, meta_json: Path) -
             )
 
             cur.execute("DROP TABLE forecast_profile_incoming")
+
+        refresh_track_record(conn, now or datetime.now(UTC))
     except Exception:
         conn.rollback()
         raise
@@ -540,6 +552,41 @@ def track_record(conn: psycopg.Connection, now: datetime, days: int = 7) -> dict
         "daily": [],
         "threshold": threshold,
     }
+
+
+_TRACK_RECORD_KEY = "track_record"
+
+
+def refresh_track_record(conn: psycopg.Connection, now: datetime) -> dict:
+    """Compute ``track_record(conn, now)`` and store it in ``forecast_meta``.
+
+    Stored under ``track_record`` with an extra ``computed_at`` (ISO
+    string), and returned. Called after every scoring run and every profile
+    load, so the API never has to run the track record's queries per
+    request. Does not commit.
+    """
+    record = {**track_record(conn, now), "computed_at": now.isoformat()}
+    conn.execute(
+        "INSERT INTO forecast_meta (key, value) VALUES (%s, %s) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        (_TRACK_RECORD_KEY, Jsonb(record)),
+    )
+    return record
+
+
+def stored_track_record(conn: psycopg.Connection, now: datetime) -> dict:
+    """The track record as last stored by ``refresh_track_record``.
+
+    With nothing stored yet (a fresh deploy, before the first scoring run),
+    it is computed here instead, with ``computed_at`` = ``now``, and not
+    stored. Read-only.
+    """
+    row = conn.execute(
+        "SELECT value FROM forecast_meta WHERE key = %s", (_TRACK_RECORD_KEY,)
+    ).fetchone()
+    if row is not None:
+        return row[0]
+    return {**track_record(conn, now), "computed_at": now.isoformat()}
 
 
 def purge_forecast(conn: psycopg.Connection, cutoff: datetime) -> int:

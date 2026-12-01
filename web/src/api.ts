@@ -115,6 +115,8 @@ export interface TrackRecord {
   events_unscored: number | null;
   daily: TrackRecordDay[];
   threshold: number | null;
+  /** When the server last computed this (it refreshes after every scoring run). */
+  computed_at?: string;
 }
 
 // Stripped of any trailing slash(es): every call below joins this with a

@@ -20,9 +20,10 @@ CREATE TABLE forecast_profile (
   CHECK (cardinality(bikes_drop_ge) = 15 AND cardinality(docks_drop_ge) = 15)
 );
 
--- Profile build metadata, replaced alongside forecast_profile. Keys:
--- "threshold" (number), "backtest" (object, the backtest summary), and
--- "profile_built_at" (ISO string).
+-- Forecast metadata. Replaced alongside forecast_profile: "threshold"
+-- (number), "backtest" (object, the backtest summary), "profile_built_at"
+-- (ISO string). Also: "scored_through" (ISO string, the scoring cursor) and
+-- "track_record" (object, the public track record as last computed).
 CREATE TABLE forecast_meta (
   key   text PRIMARY KEY,
   value jsonb NOT NULL

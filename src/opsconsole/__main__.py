@@ -16,8 +16,9 @@ configuration, so it runs before ``Settings.from_env`` below.
 
 When ``check-staleness`` finds the collection fresh it also pings
 ``HEARTBEAT_URL`` (if set); see ``_send_heartbeat``. Fresh or stale, it then
-scores forecast warnings whose window has closed (``_score_forecast``); a
-scoring failure is logged and never changes the exit code.
+scores forecast warnings whose window has closed and stores the refreshed
+track record (``_score_forecast``); a failure in either is logged and never
+changes the exit code.
 
 Exit codes: ``0`` success; ``1`` ``check-staleness`` found the collection
 stale, or ``poll --once`` failed; ``2`` invalid/missing configuration
@@ -42,7 +43,12 @@ from opsconsole import db
 from opsconsole.auth import hash_password
 from opsconsole.config import ConfigError, Settings
 from opsconsole.feed import make_client
-from opsconsole.forecast.store import ProfileLoadError, load_profile, score_due
+from opsconsole.forecast.store import (
+    ProfileLoadError,
+    load_profile,
+    refresh_track_record,
+    score_due,
+)
 from opsconsole.maintenance import check_staleness, collection_report, run_maintenance
 from opsconsole.migrate import apply_migrations
 from opsconsole.poller import PollerState, run_forever, run_once, utcnow
@@ -112,22 +118,28 @@ def _send_heartbeat(settings: Settings) -> None:
         logger.warning("heartbeat request failed: HTTP %d", response.status_code)
 
 
-def _score_forecast(conn: psycopg.Connection, settings: Settings) -> None:
-    """Run ``score_due`` and commit. Never raises.
-
-    Runs after the staleness/heartbeat logic, in its own try/except, so a
-    scoring bug or a failed query can never block the heartbeat or change
-    ``check-staleness``'s exit code.
-    """
+def _rollback_after(conn: psycopg.Connection, what: str, exc: Exception) -> None:
+    logger.warning("%s failed: %s: %s", what, type(exc).__name__, exc)
     try:
-        result = score_due(conn, utcnow(), settings.station_stale_minutes)
+        conn.rollback()
+    except Exception:
+        logger.exception("rollback after failed %s also failed", what)
+
+
+def _score_forecast(conn: psycopg.Connection, settings: Settings) -> None:
+    """Run ``score_due`` and commit, then store the track record and commit. Never raises.
+
+    Runs after the staleness/heartbeat logic, in its own try/excepts, so a
+    scoring bug or a failed query can never block the heartbeat or change
+    ``check-staleness``'s exit code. The scores are committed before the
+    track record is computed, so a track-record failure never loses them.
+    """
+    now = utcnow()
+    try:
+        result = score_due(conn, now, settings.station_stale_minutes)
         conn.commit()
     except Exception as exc:  # noqa: BLE001 - scoring failures are logged, not raised
-        logger.warning("forecast scoring failed: %s: %s", type(exc).__name__, exc)
-        try:
-            conn.rollback()
-        except Exception:
-            logger.exception("rollback after failed forecast scoring also failed")
+        _rollback_after(conn, "forecast scoring", exc)
         return
     logger.info(
         "forecast scoring: hits=%d false_alarms=%d unscored=%d events=%d",
@@ -136,6 +148,11 @@ def _score_forecast(conn: psycopg.Connection, settings: Settings) -> None:
         result.unscored,
         result.events,
     )
+    try:
+        refresh_track_record(conn, now)
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001 - logged, not raised, like scoring
+        _rollback_after(conn, "forecast track record", exc)
 
 
 def _print_report(report: dict) -> None:

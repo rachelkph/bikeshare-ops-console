@@ -561,7 +561,8 @@ def test_forecast_latest_poll_with_zero_warnings_is_empty(db, client):
     assert body["items"] == []
 
 
-def test_track_record_endpoint_shapes(db, client):
+def test_track_record_endpoint_computes_when_nothing_is_stored(db, client):
+    """A fresh deploy (no stored track record yet) still gets one, computed on the spot."""
     db.execute(
         "INSERT INTO forecast_meta (key, value) VALUES ('backtest', %s), ('threshold', %s)",
         (Jsonb(BACKTEST_META), Jsonb(BACKTEST_META["threshold"])),
@@ -570,7 +571,9 @@ def test_track_record_endpoint_shapes(db, client):
 
     r = client.get("/api/forecast/track-record")
     assert r.status_code == 200
-    assert r.json() == {
+    body = r.json()
+    assert datetime.fromisoformat(body.pop("computed_at")).tzinfo is not None
+    assert body == {
         "source": "backtest",
         "label": "Tested on past data (Jun–Sep 2026)",
         "hit_rate": 0.61,
@@ -581,3 +584,28 @@ def test_track_record_endpoint_shapes(db, client):
         "daily": [],
         "threshold": 0.5,
     }
+
+
+def test_track_record_endpoint_serves_the_stored_record(db, client):
+    """The scoring job stores the track record; the endpoint just reads it back."""
+    stored = {
+        "source": "live",
+        "label": "Last 7 days",
+        "hit_rate": 0.5,
+        "miss_rate": 0.25,
+        "checked": 10,
+        "unscored": 1,
+        "events_unscored": 0,
+        "daily": [{"date": "2026-11-27", "hit_rate": 0.5, "checked": 10}],
+        "threshold": 0.3,
+        "computed_at": "2026-11-28T11:55:00+00:00",
+    }
+    # A backtest is loaded too, so a recomputation would return something else.
+    db.execute(
+        "INSERT INTO forecast_meta (key, value) VALUES "
+        "('backtest', %s), ('threshold', %s), ('track_record', %s)",
+        (Jsonb(BACKTEST_META), Jsonb(0.3), Jsonb(stored)),
+    )
+    db.commit()
+
+    assert client.get("/api/forecast/track-record").json() == stored
