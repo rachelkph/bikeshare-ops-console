@@ -334,6 +334,12 @@ Expect one `opsconsole-YYYYMMDD-HHMMSS.dump` file. (`backup.sh` writes to a
 `.dump.partial` file and renames it only once `pg_dump` succeeds, so a
 `*.dump` file is always a complete dump.)
 
+The dump leaves out the rows of `forecast_profile` (the Planner's forecast
+profile; the table itself is included). Those rows are a build artifact:
+they're rebuilt on the Mac and loaded with `forecast-load` (see
+`docs/forecast-backtest.md`, "Rebuilding"), so there's no need to back them
+up every night.
+
 ## 8. Read logs
 
 ```bash
@@ -582,7 +588,13 @@ sudo /usr/local/sbin/opsconsole-admin report
 
 Check that `last_polled_at` in the output matches what you expect from the
 dump you just restored (not some older or, if something raced the restore,
-unexpectedly newer time). Then restart everything:
+unexpectedly newer time).
+
+The restored `forecast_profile` is empty (backups leave its rows out, see
+Step 7), so the Planner shows no forecast until you load the profile
+again: copy `profile.csv` and `backtest.json` from the
+Mac and run `forecast-load` exactly as for the first load. Then restart
+everything:
 
 ```bash
 sudo systemctl start opsconsole-poller.service

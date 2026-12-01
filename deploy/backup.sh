@@ -31,7 +31,11 @@ partial_file="${dump_file}.partial"
 # killed run is cleaned up by the prune step below. set -e aborts before
 # the mv if pg_dump fails.
 echo "backup.sh: dumping to ${partial_file}"
-pg_dump -Fc --dbname="$DATABASE_URL" --file="$partial_file"
+# forecast_profile's rows are left out (the table itself is kept): they are
+# a build artifact, rebuilt on the Mac and reloaded with `forecast-load`
+# (see docs/deploy.md, "Restoring a backup"), so backing them up nightly
+# would only add size.
+pg_dump -Fc --exclude-table-data=forecast_profile --dbname="$DATABASE_URL" --file="$partial_file"
 mv -- "$partial_file" "$dump_file"
 echo "backup.sh: wrote ${dump_file}"
 

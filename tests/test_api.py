@@ -474,11 +474,11 @@ def _forecast_latest(db, station, bikes=5, docks=5):
     )
 
 
-def _forecast_warning(db, station, made_at, kind="bikes", probability=0.8, eta_minutes=20, reason="r"):
+def _forecast_warning(db, station, made_at, kind="bikes", probability=0.8, eta_minutes=20, current=1):
     db.execute(
-        "INSERT INTO forecast_warnings (made_at, station, kind, probability, eta_minutes, reason) "
+        "INSERT INTO forecast_warnings (made_at, station, kind, probability, eta_minutes, current) "
         "VALUES (%s, %s, %s, %s, %s, %s)",
-        (made_at, station, kind, probability, eta_minutes, reason),
+        (made_at, station, kind, probability, eta_minutes, current),
     )
 
 
@@ -507,12 +507,12 @@ def test_forecast_items_from_latest_run(db, client):
 
     db_module.record_poll(db, db_module.PollRecord(polled_at=T, ok=True))
     # Docks, lowest-priority bucket: sorts after every bikes item.
-    _forecast_warning(db, a, T, kind="docks", probability=0.6, eta_minutes=15, reason="a docks")
+    _forecast_warning(db, a, T, kind="docks", probability=0.6, eta_minutes=15, current=9)
     # Two bikes items sharing eta_minutes=10: higher probability sorts first.
-    _forecast_warning(db, b, T, kind="bikes", probability=0.9, eta_minutes=10, reason="b bikes")
-    _forecast_warning(db, c, T, kind="bikes", probability=0.6666667, eta_minutes=10, reason="c bikes")
+    _forecast_warning(db, b, T, kind="bikes", probability=0.9, eta_minutes=10)
+    _forecast_warning(db, c, T, kind="bikes", probability=0.6666667, eta_minutes=10)
     # Soonest eta_minutes among bikes: sorts first overall.
-    _forecast_warning(db, d, T, kind="bikes", probability=0.5, eta_minutes=5, reason="d bikes")
+    _forecast_warning(db, d, T, kind="bikes", probability=0.5, eta_minutes=5)
     db.commit()
 
     r = client.get("/api/forecast")
@@ -532,7 +532,13 @@ def test_forecast_items_from_latest_run(db, client):
     assert c_item["lat"] == 3.0
     assert c_item["lon"] == 3.0
     assert c_item["eta_minutes"] == 10
-    assert c_item["reason"] == "c bikes"
+    # Built at read time from kind, the count stored with the warning, the
+    # probability and the warning's slot (T is Sat 7:00 am EST).
+    assert c_item["reason"] == (
+        "1 bike left. On weekends around 7:00 am, this station loses 1 or more bikes "
+        "within 30 min 67% of the time."
+    )
+    assert body["items"][3]["reason"].startswith("9 open docks left. On weekends around 7:00 am")
     assert c_item["bikes"] == 1
     assert c_item["docks"] == 9
     # probability rounds to 4 places (it's stored as real/float4).

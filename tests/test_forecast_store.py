@@ -60,6 +60,43 @@ def test_migration_creates_forecast_tables(db):
     assert {"forecast_profile", "forecast_meta", "forecast_warnings", "forecast_events"} <= tables(db)
 
 
+def _indexes(conn, table):
+    return [
+        r[0]
+        for r in conn.execute(
+            "select indexdef from pg_indexes where tablename = %s", (table,)
+        ).fetchall()
+    ]
+
+
+def test_forecast_warnings_storage_is_slim(db):
+    columns = [
+        r[0]
+        for r in db.execute(
+            "select column_name from information_schema.columns "
+            "where table_name = 'forecast_warnings' order by ordinal_position"
+        ).fetchall()
+    ]
+    assert "id" not in columns
+    assert "reason" not in columns
+    assert "current" in columns
+    pk = db.execute(
+        "select a.attname from pg_index i "
+        "join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) "
+        "where i.indrelid = 'forecast_warnings'::regclass and i.indisprimary "
+        "order by array_position(i.indkey::int2[], a.attnum)"
+    ).fetchall()
+    assert [r[0] for r in pk] == ["station", "kind", "made_at"]
+    # The primary key plus one BRIN on made_at, nothing else.
+    others = [d for d in _indexes(db, "forecast_warnings") if "_pkey" not in d]
+    assert len(others) == 1 and "USING brin (made_at)" in others[0]
+    options = db.execute(
+        "select reloptions from pg_class where relname = 'forecast_warnings'"
+    ).fetchone()[0]
+    assert "fillfactor=85" in options
+    assert any("(occurred_at)" in d for d in _indexes(db, "forecast_events"))
+
+
 def test_load_profile_replaces_and_maps_ids(db, tmp_path):
     sid_a = db.execute("insert into stations (station_id) values ('uuid-a') returning id").fetchone()[0]
     sid_b = db.execute("insert into stations (station_id) values ('uuid-b') returning id").fetchone()[0]
@@ -98,6 +135,35 @@ def test_load_profile_replaces_and_maps_ids(db, tmp_path):
     meta_rows2 = dict(db.execute("select key, value from forecast_meta").fetchall())
     assert meta_rows2["threshold"] == 0.9
     assert meta_rows2["profile_built_at"] == "2026-12-01T00:00:00+00:00"
+
+
+def test_load_profile_stores_rows_slot_by_slot(db, tmp_path):
+    """Rows are inserted ordered by (day_type, slot, station), so one slot's rows sit together."""
+    ids = {
+        sid: db.execute(
+            "insert into stations (station_id) values (%s) returning id", (sid,)
+        ).fetchone()[0]
+        for sid in ("uuid-a", "uuid-b", "uuid-c")
+    }
+    db.commit()
+    rows = [
+        _row(sid, day_type=dt, slot=slot)
+        for sid in ("uuid-c", "uuid-a", "uuid-b")
+        for dt, slot in ((1, 3), (0, 70), (0, 2))
+    ]
+    profile = tmp_path / "profile.csv"
+    meta = tmp_path / "meta.json"
+    write_csv(profile, rows)
+    write_meta(meta)
+
+    load_profile(db, profile, meta)
+
+    physical = db.execute(
+        "select day_type, slot, station from forecast_profile order by ctid"
+    ).fetchall()
+    assert len(physical) == 9
+    assert physical == sorted(physical)
+    assert {r[2] for r in physical} == set(ids.values())
 
 
 def test_load_profile_rejects_bad_array_length(db, tmp_path):
@@ -256,6 +322,47 @@ def test_predicts_bikes_and_docks_with_eligibility(db):
     assert (already_zero, "docks") not in rows  # docks_drop_ge too low
 
 
+def test_predict_records_current_count(db):
+    station = _station(db, "uuid-a")
+    _latest(db, station, bikes=3, docks=2)
+    _profile(db, station, bikes_drop_ge=[0.9] * 15, docks_drop_ge=[0.1] * 15)
+    _set_threshold(db, 0.5)
+    db.commit()
+
+    predict_and_record(db, POLLED_AT)
+
+    assert db.execute(
+        "select station, kind, made_at, current, eta_minutes from forecast_warnings"
+    ).fetchall() == [(station, "bikes", POLLED_AT, 3, 15)]
+
+
+def test_not_installed_station_is_never_forecast(db):
+    station = _station(db, "uuid-removed")
+    _latest(db, station, bikes=3, docks=2, is_installed=False)
+    _profile(db, station, bikes_drop_ge=[0.9] * 15, docks_drop_ge=[0.9] * 15)
+    _set_threshold(db, 0.5)
+    db.commit()
+
+    result = predict_and_record(db, POLLED_AT)
+
+    assert (result.eligible, result.warnings) == (0, 0)
+    assert db.execute("select count(*) from forecast_warnings").fetchone()[0] == 0
+
+
+def test_predict_twice_for_one_poll_is_idempotent(db):
+    station = _station(db, "uuid-a")
+    _latest(db, station, bikes=3, docks=2)
+    _profile(db, station, docks_drop_ge=[0.9] * 15)
+    _set_threshold(db, 0.5)
+    db.commit()
+
+    first = predict_and_record(db, POLLED_AT)
+    second = predict_and_record(db, POLLED_AT)
+
+    assert first.warnings == second.warnings == 2
+    assert db.execute("select count(*) from forecast_warnings").fetchone()[0] == 2
+
+
 def test_station_without_bucket_skipped(db):
     station = _station(db, "uuid-a")
     _latest(db, station)
@@ -338,15 +445,20 @@ def _snap(db, station, at, bikes=5, docks=5, last_reported=None, is_renting=True
 
 
 def _warn(db, station, made_at, kind="bikes", outcome=None):
-    return db.execute(
-        "INSERT INTO forecast_warnings (made_at, station, kind, probability, eta_minutes, reason, "
-        "outcome, scored_at) VALUES (%s, %s, %s, 0.8, 20, 'r', %s, %s) RETURNING id",
+    """Insert a warning; returns its key (station, kind, made_at)."""
+    db.execute(
+        "INSERT INTO forecast_warnings (made_at, station, kind, probability, eta_minutes, current, "
+        "outcome, scored_at) VALUES (%s, %s, %s, 0.8, 20, 3, %s, %s)",
         (made_at, station, kind, outcome, made_at if outcome else None),
-    ).fetchone()[0]
+    )
+    return station, kind, made_at
 
 
-def _outcome(db, warning_id):
-    return db.execute("select outcome from forecast_warnings where id = %s", (warning_id,)).fetchone()[0]
+_BY_KEY = "where station = %s and kind = %s and made_at = %s"
+
+
+def _outcome(db, key):
+    return db.execute(f"select outcome from forecast_warnings {_BY_KEY}", key).fetchone()[0]
 
 
 def _event(db, station, occurred_at, kind="bikes", warned=False, outcome="scored"):
@@ -379,7 +491,7 @@ def test_hit_and_false_alarm(db):
     assert _outcome(db, w_hit) == "hit"
     assert _outcome(db, w_false) == "false_alarm"
     assert _outcome(db, w_later) is None
-    scored_at = db.execute("select scored_at from forecast_warnings where id = %s", (w_hit,)).fetchone()[0]
+    scored_at = db.execute(f"select scored_at from forecast_warnings {_BY_KEY}", w_hit).fetchone()[0]
     assert scored_at == T0 + 35 * MIN
 
     # Idempotent: a rerun at the same time changes nothing.
@@ -584,20 +696,19 @@ def test_track_record_live_rates(db):
 def test_purge_forecast(db):
     station = _station(db, "uuid-a")
     now = T0 + timedelta(days=100)
-    cutoff = now - timedelta(days=60)
-    old = _warn(db, station, cutoff - MIN, outcome="hit")
-    keep = _warn(db, station, cutoff, outcome="hit")
+    cutoff = now - timedelta(days=30)
+    _warn(db, station, cutoff - MIN, outcome="hit")
+    _warn(db, station, cutoff, outcome="hit")
     _event(db, station, cutoff - MIN)
     _event(db, station, cutoff + MIN)
 
     assert purge_forecast(db, cutoff) == 2
-    assert [r[0] for r in db.execute("select id from forecast_warnings").fetchall()] == [keep]
+    assert db.execute("select made_at from forecast_warnings").fetchall() == [(cutoff,)]
     assert db.execute("select occurred_at from forecast_events").fetchall() == [(cutoff + MIN,)]
-    assert old != keep
 
-    # run_maintenance purges anything older than 60 days.
-    _warn(db, station, now - timedelta(days=61), outcome="hit")
-    _event(db, station, now - timedelta(days=61))
+    # run_maintenance purges anything older than 30 days.
+    _warn(db, station, now - timedelta(days=31), outcome="hit")
+    _event(db, station, now - timedelta(days=31))
     run_maintenance(db, Settings.from_env({"DATABASE_URL": "unused"}), now)
     assert db.execute("select count(*) from forecast_warnings where made_at < %s", (cutoff,)).fetchone()[0] == 0
     assert db.execute("select count(*) from forecast_events where occurred_at < %s", (cutoff,)).fetchone()[0] == 0

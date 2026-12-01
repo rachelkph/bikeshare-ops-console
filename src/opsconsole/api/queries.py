@@ -11,6 +11,8 @@ from datetime import datetime, timedelta
 
 import psycopg
 
+from opsconsole.forecast.model import reason_text, slot_of
+
 _LATEST_OK_POLL_SQL = (
     "SELECT polled_at, feed_last_updated FROM polls WHERE ok "
     "ORDER BY polled_at DESC LIMIT 1"
@@ -108,7 +110,7 @@ _FORECAST_THRESHOLD_SQL = "SELECT value FROM forecast_meta WHERE key = 'threshol
 # Bikes before docks (the boolean compares false < true), then soonest
 # eta_minutes, then the riskier (higher-probability) warning first.
 _FORECAST_ITEMS_SQL = """
-SELECT s.station_id, s.name, s.lat, s.lon, w.kind, w.probability, w.eta_minutes, w.reason,
+SELECT s.station_id, s.name, s.lat, s.lon, w.kind, w.probability, w.eta_minutes, w.current,
        l.bikes, l.docks
 FROM forecast_warnings w
 JOIN stations s ON s.id = w.station
@@ -118,17 +120,18 @@ ORDER BY (w.kind = 'docks'), w.eta_minutes ASC, w.probability DESC
 """
 
 
-def _forecast_item_json(row: tuple) -> dict:
-    station_id, name, lat, lon, kind, probability, eta_minutes, reason, bikes, docks = row
+def _forecast_item_json(row: tuple, day_type: int, slot: int) -> dict:
+    station_id, name, lat, lon, kind, probability, eta_minutes, current, bikes, docks = row
+    probability = round(probability, 4)
     return {
         "station_id": station_id,
         "name": name,
         "lat": lat,
         "lon": lon,
         "kind": kind,
-        "probability": round(probability, 4),
+        "probability": probability,
         "eta_minutes": eta_minutes,
-        "reason": reason,
+        "reason": reason_text(kind, current, probability, day_type, slot),
         "bikes": bikes,
         "docks": docks,
     }
@@ -142,7 +145,10 @@ def forecast(conn: psycopg.Connection) -> dict:
     poll's ``polled_at`` -- not the latest ``forecast_warnings.made_at`` --
     so a poll that predicted zero warnings reports an empty list rather than
     carrying over the previous poll's. ``probability`` is rounded to 4
-    places (it's stored as ``real``/float4).
+    places (it's stored as ``real``/float4). Each item's ``reason`` is built
+    here (``model.reason_text``) from the kind, the count stored with the
+    warning, that rounded probability and ``made_at``'s slot, so it always
+    quotes the same percent the row shows.
     """
     threshold_row = conn.execute(_FORECAST_THRESHOLD_SQL).fetchone()
     if threshold_row is None:
@@ -159,7 +165,7 @@ def forecast(conn: psycopg.Connection) -> dict:
         "status": "ok",
         "made_at": made_at.isoformat(),
         "threshold": threshold,
-        "items": [_forecast_item_json(row) for row in rows],
+        "items": [_forecast_item_json(row, *slot_of(made_at)) for row in rows],
     }
 
 

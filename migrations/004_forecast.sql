@@ -29,24 +29,29 @@ CREATE TABLE forecast_meta (
 );
 
 -- One row per run-out warning issued to an operator, for later scoring
--- against forecast_events (hit / false_alarm / unscored).
+-- against forecast_events (hit / false_alarm / unscored). Kept slim (a row
+-- per warned station-kind per poll, 30 days): no surrogate id, and the
+-- reason text is rebuilt at read time from kind, current, probability and
+-- made_at's slot. The primary key serves the per-station lookups (events
+-- "warned?") and the BRIN serves the made_at range scans (scoring, latest
+-- poll, track record, purge). fillfactor leaves room for the one in-place
+-- update each row gets when it is scored.
 CREATE TABLE forecast_warnings (
-  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   made_at     timestamptz NOT NULL,
   station     integer NOT NULL REFERENCES stations(id),
   kind        text NOT NULL CHECK (kind IN ('bikes', 'docks')),
   probability real NOT NULL,
   eta_minutes smallint NOT NULL,
-  reason      text NOT NULL,
+  current     smallint NOT NULL,  -- bikes / open docks at made_at
   outcome     text CHECK (outcome IN ('hit', 'false_alarm', 'unscored')), -- NULL = not scored yet
   scored_at   timestamptz,
-  UNIQUE (made_at, station, kind)
-);
-CREATE INDEX ON forecast_warnings (station, kind, made_at);
+  PRIMARY KEY (station, kind, made_at)
+) WITH (fillfactor = 85);
 CREATE INDEX ON forecast_warnings USING brin (made_at);
 
 -- Observed run-outs (empties or fills), for computing the miss rate against
--- forecast_warnings.
+-- forecast_warnings. The occurred_at index serves the track record's
+-- time-range counts and the retention purge.
 CREATE TABLE forecast_events (
   station     int,
   kind        text,
@@ -55,3 +60,4 @@ CREATE TABLE forecast_events (
   outcome     text CHECK (outcome IN ('scored', 'unscored')),
   PRIMARY KEY (station, kind, occurred_at)
 );
+CREATE INDEX ON forecast_events USING brin (occurred_at);

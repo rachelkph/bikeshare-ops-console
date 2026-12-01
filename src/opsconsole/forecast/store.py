@@ -34,7 +34,6 @@ from opsconsole.forecast.model import (
     HORIZON_MINUTES,
     Risk,
     eta_minutes,
-    reason_text,
     run_out_probability,
     slot_of,
 )
@@ -81,6 +80,11 @@ def load_profile(conn: psycopg.Connection, profile_csv: Path, meta_json: Path) -
     drop_ge array of the wrong length, caught by forecast_profile's CHECK
     constraint) rolls back the whole load, leaving the previous profile and
     meta rows untouched.
+
+    Rows are inserted ordered by ``(day_type, slot, station)``, so the rows
+    one poll reads (a single slot) sit on a few adjacent pages. The DELETE
+    leaves the previous build's rows as dead tuples, so run ``VACUUM
+    forecast_profile`` after a reload (see docs/forecast-backtest.md).
     """
     meta = json.loads(meta_json.read_text())
     missing = [key for key in _REQUIRED_META_KEYS if key not in meta]
@@ -121,7 +125,8 @@ def load_profile(conn: psycopg.Connection, profile_csv: Path, meta_json: Path) -
                 "SELECT s.id, i.day_type, i.slot, i.n, i.bikes_drop_ge, i.docks_drop_ge, "
                 "i.bikes_net_median, i.docks_net_median "
                 "FROM forecast_profile_incoming i "
-                "JOIN stations s ON s.station_id = i.station_id"
+                "JOIN stations s ON s.station_id = i.station_id "
+                "ORDER BY i.day_type, i.slot, s.id"
             )
             rows = cur.rowcount
 
@@ -162,9 +167,9 @@ LEFT JOIN forecast_profile p
 """
 
 _INSERT_WARNING_SQL = """
-INSERT INTO forecast_warnings (made_at, station, kind, probability, eta_minutes, reason)
+INSERT INTO forecast_warnings (made_at, station, kind, probability, eta_minutes, current)
 VALUES (%s, %s, %s, %s, %s, %s)
-ON CONFLICT (made_at, station, kind) DO NOTHING
+ON CONFLICT (station, kind, made_at) DO NOTHING
 """
 
 
@@ -191,8 +196,10 @@ def predict_and_record(conn: psycopg.Connection, polled_at: datetime) -> Predict
     share like 0.7 round-trips as ~0.69999998, and the rounding keeps that
     from silently missing the threshold it was built to hit.
 
-    Inserts are batched in one ``executemany`` and are idempotent on
-    ``(made_at, station, kind)`` via ``ON CONFLICT DO NOTHING``, so a retried
+    Each warning stores the count it was made from (``current``), not the
+    reason text; the API rebuilds the reason from that. Inserts are batched
+    in one ``executemany`` and are idempotent on
+    ``(station, kind, made_at)`` via ``ON CONFLICT DO NOTHING``, so a retried
     call after a partial failure never raises or duplicates rows. Does not
     commit; the caller owns the transaction.
     """
@@ -241,7 +248,6 @@ def predict_and_record(conn: psycopg.Connection, polled_at: datetime) -> Predict
                     kind=kind,
                     probability=probability,
                     eta_minutes=eta_minutes(current, float(net_median)),
-                    reason=reason_text(kind, current, probability, day_type, slot),
                     current=current,
                 )
             )
@@ -251,7 +257,7 @@ def predict_and_record(conn: psycopg.Connection, polled_at: datetime) -> Predict
             cur.executemany(
                 _INSERT_WARNING_SQL,
                 [
-                    (polled_at, r.station, r.kind, r.probability, r.eta_minutes, r.reason)
+                    (polled_at, r.station, r.kind, r.probability, r.eta_minutes, r.current)
                     for r in risks
                 ],
             )
@@ -270,7 +276,7 @@ MIN_POLLS_IN_WINDOW = 5
 # One scoring run covers at most this much new time, so catching up after an
 # outage is spread over several cheap runs instead of one long one.
 MAX_SCORE_SPAN = timedelta(hours=6)
-FORECAST_RETENTION_DAYS = 60
+FORECAST_RETENTION_DAYS = 30
 LIVE_AFTER = timedelta(days=7)
 TZ = ZoneInfo("America/New_York")
 
@@ -297,13 +303,13 @@ class ScoreResult:
 # Unscored first (coverage), so a run-out seen through a gap never counts.
 _SCORE_WARNINGS_SQL = """
 WITH due AS (
-  SELECT w.id, w.station, w.kind, w.made_at, w.made_at + %(horizon)s AS win_end
+  SELECT w.station, w.kind, w.made_at, w.made_at + %(horizon)s AS win_end
   FROM forecast_warnings w
   WHERE w.outcome IS NULL
     AND w.made_at > %(lo)s - %(horizon)s AND w.made_at <= %(hi)s - %(horizon)s
 ),
 judged AS (
-  SELECT d.id,
+  SELECT d.station, d.kind, d.made_at,
     CASE
       WHEN (SELECT count(*) FROM polls p
             WHERE p.ok AND p.polled_at > d.made_at AND p.polled_at <= d.win_end)
@@ -328,7 +334,7 @@ judged AS (
 UPDATE forecast_warnings w
 SET outcome = j.outcome, scored_at = %(now)s
 FROM judged j
-WHERE w.id = j.id
+WHERE w.station = j.station AND w.kind = j.kind AND w.made_at = j.made_at
 RETURNING w.outcome
 """
 

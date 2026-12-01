@@ -3,7 +3,8 @@
 No DB, no I/O. The DuckDB build pipeline (Task 3) computes per-(station,
 day_type, slot) ``net_median`` and ``drop_ge`` profiles from poll history;
 the server (Task 2) reads those profiles and calls these functions to turn
-them into ``Risk`` objects for a station. Keeping this module pure means
+them into ``Risk`` objects for a station; the API rebuilds each warning's
+reason text (``reason_text``) when it serves it. Keeping this module pure means
 both callers can import it without pulling in psycopg or duckdb.
 """
 
@@ -118,5 +119,4 @@ class Risk:
     kind: Literal["bikes", "docks"]
     probability: float
     eta_minutes: int
-    reason: str
     current: int

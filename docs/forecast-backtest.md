@@ -93,4 +93,10 @@ uv run --group forecast python scripts/forecast/backtest.py --data data/backfill
   --test 2026-06-01..2026-09-28 --out data/forecast/backtest.json              # ~2 min
 ```
 
-Then load both files on the server with `forecast-load` (see `docs/deploy.md`, Step 15).
+Then load both files on the server with `forecast-load` (see `docs/deploy.md`, Step 15). A reload replaces every profile row, so reclaim the old rows' space afterwards:
+
+```bash
+sudo -u postgres psql -d opsconsole -c 'VACUUM (ANALYZE) forecast_profile'
+```
+
+Nightly backups leave out `forecast_profile`'s rows (they can always be rebuilt here), so keep `profile.csv` and `backtest.json` on the Mac. After restoring a backup, run `forecast-load` again.

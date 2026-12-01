@@ -35,7 +35,7 @@
   - live label "Last 7 days";
   - already-empty note "Stations that are already empty or full are on the Operator tab."
   - No "AI" or "machine learning" wording unless an ML model is actually shipped.
-- **Server limits:** forecast tables + 60 days of warnings must stay under 300 MB. Prediction work per poll must stay under 2 s on the E2.1.Micro. The poller must never fail a poll because of forecasting (savepoint + log, like alerts).
+- **Server limits:** forecast tables + 30 days of warnings must stay under 300 MB. Prediction work per poll must stay under 2 s on the E2.1.Micro. The poller must never fail a poll because of forecasting (savepoint + log, like alerts).
 - The existing look applies: green healthy dots, red = out of bikes, amber = out of docks, Figtree, light/dark, the not-affiliated footer.
 - Tests: `TEST_DATABASE_URL=postgresql:///opsconsole_test uv run pytest`, `uv run ruff check .`, `cd web && npx vitest run && npm run build`. Commit after each task with the harness's Co-Authored-By trailer.
 - Stop for the owner's OK before pushing to `main`, and before any server change that is hard to undo.
@@ -122,11 +122,11 @@ web/src/operator/StationMap.tsx       # + optional `rings` prop
   - CHECK `cardinality(bikes_drop_ge) = 15 AND cardinality(docks_drop_ge) = 15`.
 - **Table `forecast_meta`:** `key text PRIMARY KEY`, `value jsonb NOT NULL`. Keys: `"threshold"` (number), `"backtest"` (object, see Task 3), `"profile_built_at"` (ISO string).
 - **Table `forecast_warnings`:**
-  - columns: `id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, `made_at timestamptz NOT NULL`, `station int NOT NULL REFERENCES stations(id)`, `kind text NOT NULL CHECK (kind IN ('bikes','docks'))`, `probability real NOT NULL`, `eta_minutes smallint NOT NULL`, `reason text NOT NULL`, `outcome text CHECK (outcome IN ('hit','false_alarm','unscored'))` (NULL = not scored yet), `scored_at timestamptz`;
-  - `UNIQUE (made_at, station, kind)`;
-  - index on `(station, kind, made_at)`;
-  - BRIN on `made_at`.
-- **Table `forecast_events`** (run-outs, for the miss rate): `station int`, `kind text`, `occurred_at timestamptz`, `warned boolean`, `outcome text CHECK (outcome IN ('scored','unscored'))`, primary key `(station, kind, occurred_at)`.
+  - columns: `made_at timestamptz NOT NULL`, `station int NOT NULL REFERENCES stations(id)`, `kind text NOT NULL CHECK (kind IN ('bikes','docks'))`, `probability real NOT NULL`, `eta_minutes smallint NOT NULL`, `current smallint NOT NULL` (the count the warning was made from; the reason text is rebuilt at read time), `outcome text CHECK (outcome IN ('hit','false_alarm','unscored'))` (NULL = not scored yet), `scored_at timestamptz`;
+  - `PRIMARY KEY (station, kind, made_at)`, no surrogate id;
+  - BRIN on `made_at` (the only other index);
+  - `WITH (fillfactor = 85)`.
+- **Table `forecast_events`** (run-outs, for the miss rate): `station int`, `kind text`, `occurred_at timestamptz`, `warned boolean`, `outcome text CHECK (outcome IN ('scored','unscored'))`, primary key `(station, kind, occurred_at)`, BRIN on `occurred_at`.
 - `load_profile(conn, profile_csv: Path, meta_json: Path) -> LoadResult(rows: int, unknown_stations: int)`:
   - replaces `forecast_profile` and the three meta keys in one transaction;
   - CSV columns: `station_id` (feed UUID), `day_type`, `slot`, `n`, `bikes_drop_ge`, `docks_drop_ge` (Postgres array literals `{…}`), `bikes_net_median`, `docks_net_median`;
@@ -231,7 +231,7 @@ web/src/operator/StationMap.tsx       # + optional `rings` prop
   - `{"source": "live"|"backtest", "label": str, "hit_rate", "miss_rate", "checked", "unscored", "daily": [{"date","hit_rate","checked"}], "threshold"}`;
   - `"live"` only when the oldest scored warning is ≥ 7 days old. Otherwise it returns the backtest numbers from `forecast_meta` with `daily: []`;
   - the label is the exact copy from Global Constraints.
-- `purge_forecast(conn, cutoff: datetime) -> int` deletes warnings/events older than 60 days, called from `run_maintenance`.
+- `purge_forecast(conn, cutoff: datetime) -> int` deletes warnings/events older than 30 days, called from `run_maintenance`.
 - `check-staleness` calls `score_due` in its own try/except after the heartbeat logic, so a scoring error never blocks the heartbeat.
 
 - [ ] **Step 1: Failing tests:**
