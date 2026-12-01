@@ -220,3 +220,29 @@ def test_poll_survives_forecast_error(db, status_payload, info_payload, monkeypa
 
     assert rec.ok
     assert db.execute("select count(*) from station_latest").fetchone()[0] == 3
+
+
+def test_failed_prediction_never_records_predicted_at(db, status_payload, info_payload, monkeypatch):
+    db.execute("INSERT INTO forecast_meta (key, value) VALUES ('threshold', '0.5')")
+    db.commit()
+    real = poller.forecast_store.predict_and_record
+
+    def fails_after_writing(conn, polled_at):
+        real(conn, polled_at)  # writes predicted_at...
+        raise RuntimeError("boom")  # ...then fails: the savepoint must undo it
+
+    monkeypatch.setattr(poller.forecast_store, "predict_and_record", fails_after_writing)
+    rec = run_once(db, feeds(status_payload, info_payload), SETTINGS, PollerState(), now=lambda: T0)
+
+    assert rec.ok
+    assert db.execute(
+        "select count(*) from forecast_meta where key = 'predicted_at'"
+    ).fetchone()[0] == 0
+
+    # A successful prediction on the next poll records it.
+    monkeypatch.setattr(poller.forecast_store, "predict_and_record", real)
+    later = T0 + timedelta(minutes=5)
+    run_once(db, feeds(status_payload, info_payload), SETTINGS, PollerState(), now=lambda: later)
+    assert db.execute(
+        "select value from forecast_meta where key = 'predicted_at'"
+    ).fetchone()[0] == later.isoformat()

@@ -162,6 +162,11 @@ def load_profile(
     return LoadResult(rows=rows, unknown_stations=unknown_stations)
 
 
+# forecast_meta key: the polled_at of the latest poll predicted successfully
+# (warnings or not). /api/forecast compares it with the latest ok poll.
+PREDICTED_AT_KEY = "predicted_at"
+
+
 @dataclass(frozen=True)
 class PredictResult:
     warnings: int
@@ -212,8 +217,11 @@ def predict_and_record(conn: psycopg.Connection, polled_at: datetime) -> Predict
     reason text; the API rebuilds the reason from that. Inserts are batched
     in one ``executemany`` and are idempotent on
     ``(station, kind, made_at)`` via ``ON CONFLICT DO NOTHING``, so a retried
-    call after a partial failure never raises or duplicates rows. Does not
-    commit; the caller owns the transaction.
+    call after a partial failure never raises or duplicates rows. On
+    success (status ``"ok"``, even with no warnings) its last write sets
+    ``forecast_meta['predicted_at']`` to ``polled_at``, so the API can tell
+    "nothing at risk" from a failed prediction. Does not commit; the caller
+    owns the transaction (the poller runs it in a savepoint).
     """
     meta_row = conn.execute("SELECT value FROM forecast_meta WHERE key = 'threshold'").fetchone()
     if meta_row is None:
@@ -274,6 +282,13 @@ def predict_and_record(conn: psycopg.Connection, polled_at: datetime) -> Predict
                 ],
             )
 
+    # Last, so a failure anywhere above (rolled back by the caller's
+    # savepoint) never marks this poll as predicted.
+    conn.execute(
+        "INSERT INTO forecast_meta (key, value) VALUES (%s, %s) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        (PREDICTED_AT_KEY, Jsonb(polled_at.isoformat())),
+    )
     return PredictResult(warnings=len(risks), eligible=eligible, no_bucket=no_bucket, status="ok")
 
 

@@ -366,6 +366,32 @@ def test_predict_twice_for_one_poll_is_idempotent(db):
     assert db.execute("select count(*) from forecast_warnings").fetchone()[0] == 2
 
 
+def _predicted_at(db):
+    row = db.execute("select value from forecast_meta where key = 'predicted_at'").fetchone()
+    return None if row is None else row[0]
+
+
+def test_successful_prediction_records_predicted_at_even_with_no_warnings(db):
+    station = _station(db, "uuid-a")
+    _latest(db, station, bikes=3, docks=5)
+    _profile(db, station, bikes_drop_ge=[0.1] * 15)  # nothing crosses the threshold
+    _set_threshold(db, 0.5)
+    db.commit()
+
+    result = predict_and_record(db, POLLED_AT)
+
+    assert (result.status, result.warnings) == ("ok", 0)
+    assert _predicted_at(db) == POLLED_AT.isoformat()
+
+
+def test_no_profile_does_not_record_predicted_at(db):
+    _latest(db, _station(db, "uuid-a"))
+    db.commit()
+
+    assert predict_and_record(db, POLLED_AT).status == "no_profile"
+    assert _predicted_at(db) is None
+
+
 def test_station_without_bucket_skipped(db):
     station = _station(db, "uuid-a")
     _latest(db, station)

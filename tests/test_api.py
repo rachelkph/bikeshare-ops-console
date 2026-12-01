@@ -487,6 +487,15 @@ def _set_threshold(db, threshold=0.5):
     db.execute("INSERT INTO forecast_meta (key, value) VALUES ('threshold', %s)", (Jsonb(threshold),))
 
 
+def _set_predicted_at(db, at):
+    """What the poller records once predict_and_record succeeds for the poll at ``at``."""
+    db.execute(
+        "INSERT INTO forecast_meta (key, value) VALUES ('predicted_at', %s) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        (Jsonb(at.isoformat()),),
+    )
+
+
 def test_forecast_no_profile(client):
     r = client.get("/api/forecast")
     assert r.status_code == 200
@@ -516,6 +525,7 @@ def test_forecast_items_from_latest_run(db, client):
     _forecast_warning(db, d, T, kind="bikes", probability=0.5, eta_minutes=5)
     # Same chance as b: the station name breaks the tie ("Aardvark" < "B").
     _forecast_warning(db, e, T, kind="bikes", probability=0.9, eta_minutes=30)
+    _set_predicted_at(db, T)
     db.commit()
 
     r = client.get("/api/forecast")
@@ -546,18 +556,30 @@ def test_forecast_items_from_latest_run(db, client):
     assert c_item["probability"] == 0.6667
 
 
-def test_forecast_latest_poll_with_zero_warnings_is_unavailable(db, client):
-    """No warnings for the latest poll: never the prior poll's, and not "nothing at risk".
+def test_forecast_successful_zero_warning_poll_is_ok_and_empty(db, client):
+    """The latest poll was predicted and nothing crossed the threshold: "nothing at risk"."""
+    _set_threshold(db, 0.5)
+    a = _forecast_station(db, "a")
+    _forecast_latest(db, a)
+    db_module.record_poll(db, db_module.PollRecord(polled_at=T - m(10), ok=True))
+    _forecast_warning(db, a, T - m(10))  # an older poll's warning is never carried over
+    db_module.record_poll(db, db_module.PollRecord(polled_at=T, ok=True))
+    _set_predicted_at(db, T)  # predicted fine, with no warnings
+    db.commit()
 
-    The latest warnings (T - 10 min) are older than the latest ok poll, so
-    the prediction for that poll is taken to have failed.
-    """
+    body = client.get("/api/forecast").json()
+    assert body == {"status": "ok", "made_at": T.isoformat(), "threshold": 0.5, "items": []}
+
+
+def test_forecast_failed_prediction_is_unavailable(db, client):
+    """The latest ok poll is newer than the last successful prediction: "unavailable"."""
     _set_threshold(db, 0.5)
     a = _forecast_station(db, "a")
     _forecast_latest(db, a)
     db_module.record_poll(db, db_module.PollRecord(polled_at=T - m(10), ok=True))
     _forecast_warning(db, a, T - m(10))
-    db_module.record_poll(db, db_module.PollRecord(polled_at=T, ok=True))  # no warnings this poll
+    _set_predicted_at(db, T - m(10))
+    db_module.record_poll(db, db_module.PollRecord(polled_at=T, ok=True))  # its prediction failed
     db.commit()
 
     body = client.get("/api/forecast").json()
@@ -567,6 +589,15 @@ def test_forecast_latest_poll_with_zero_warnings_is_unavailable(db, client):
         "threshold": 0.5,
         "items": [],
     }
+
+
+def test_forecast_never_predicted_is_unavailable(db, client):
+    """A profile is loaded but no poll has been predicted yet."""
+    _set_threshold(db, 0.5)
+    db_module.record_poll(db, db_module.PollRecord(polled_at=T, ok=True))
+    db.commit()
+
+    assert client.get("/api/forecast").json()["status"] == "unavailable"
 
 
 def test_track_record_endpoint_computes_when_nothing_is_stored(db, client):

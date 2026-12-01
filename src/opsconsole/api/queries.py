@@ -137,8 +137,7 @@ def _forecast_item_json(row: tuple, day_type: int, slot: int) -> dict:
     }
 
 
-# Any warning made at or after the latest ok poll? (Uses the BRIN on made_at.)
-_FORECAST_MADE_SINCE_SQL = "SELECT EXISTS (SELECT 1 FROM forecast_warnings WHERE made_at >= %s)"
+_FORECAST_PREDICTED_AT_SQL = "SELECT value FROM forecast_meta WHERE key = 'predicted_at'"
 
 
 def forecast(conn: psycopg.Connection) -> dict:
@@ -155,8 +154,10 @@ def forecast(conn: psycopg.Connection) -> dict:
     quotes the same percent the row shows.
 
     A failed prediction must not read as "nothing at risk": when the latest
-    ok poll has no warnings and the newest warning (``max(made_at)``) is
-    older than that poll, the status is ``"unavailable"`` (items empty).
+    ok poll is newer than ``forecast_meta['predicted_at']`` (the last poll
+    the poller predicted successfully; absent = never), the status is
+    ``"unavailable"`` with no items. Otherwise that poll's warnings are
+    listed, and an empty list really means nothing crossed the threshold.
     """
     threshold_row = conn.execute(_FORECAST_THRESHOLD_SQL).fetchone()
     if threshold_row is None:
@@ -168,14 +169,16 @@ def forecast(conn: psycopg.Connection) -> dict:
         return {"status": "ok", "made_at": None, "threshold": threshold, "items": []}
     made_at = poll_row[0]
 
-    rows = conn.execute(_FORECAST_ITEMS_SQL, {"made_at": made_at}).fetchall()
-    if not rows and not conn.execute(_FORECAST_MADE_SINCE_SQL, (made_at,)).fetchone()[0]:
+    predicted_row = conn.execute(_FORECAST_PREDICTED_AT_SQL).fetchone()
+    predicted_at = None if predicted_row is None else datetime.fromisoformat(predicted_row[0])
+    if predicted_at is None or made_at > predicted_at:
         return {
             "status": "unavailable",
             "made_at": made_at.isoformat(),
             "threshold": threshold,
             "items": [],
         }
+    rows = conn.execute(_FORECAST_ITEMS_SQL, {"made_at": made_at}).fetchall()
     return {
         "status": "ok",
         "made_at": made_at.isoformat(),
