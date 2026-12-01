@@ -234,7 +234,8 @@ def scoring_sql(predictions: str) -> str:
     a previous value > 0); ``past_complete``: all 6 buckets before exist
     (otherwise the event is unscored); ``*_max_p_before``: the highest
     warning probability in those 6 buckets (the event was warned iff it is
-    >= the threshold).
+    >= the threshold); ``*_min_before``: the lowest eligible value > 0 in
+    those 6 buckets (for the naive baseline: warned iff it is <= k).
     """
     order = "PARTITION BY station_id ORDER BY b"
     past = f"({order} RANGE BETWEEN {HORIZON_BUCKETS} PRECEDING AND 1 PRECEDING)"
@@ -244,6 +245,8 @@ SELECT s.*,
        lag(docks) OVER ({order}) AS docks_prev,
        count(*) OVER {past} = {HORIZON_BUCKETS} AS past_complete,
        max(p_bikes) OVER {past} AS bikes_max_p_before,
-       max(p_docks) OVER {past} AS docks_max_p_before
+       max(p_docks) OVER {past} AS docks_max_p_before,
+       min(CASE WHEN elig_bikes AND bikes > 0 THEN bikes END) OVER {past} AS bikes_min_before,
+       min(CASE WHEN elig_docks AND docks > 0 THEN docks END) OVER {past} AS docks_min_before
 FROM {_rel(predictions)} AS s
 """

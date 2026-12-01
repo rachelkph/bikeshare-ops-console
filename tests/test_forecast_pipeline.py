@@ -373,6 +373,91 @@ def test_backtest_counts_miss_and_unscored(tmp_path):
     assert not (csv_path.parent / "tmp").exists()
 
 
+def _baseline_day(d: date, run_out: bool) -> list[dict]:
+    """Station B 9:00-12:00 local at 5 bikes, except 3, 2, 1 at 10:00, 10:05, 10:10.
+
+    With ``run_out``: 0 at 10:15 (warned by every rule), 2 at 11:00 (a false
+    alarm for k >= 2), and 0 at 11:40 with 5 in all six buckets before it
+    (missed by every rule). Without: it recovers to 5 at 10:15, nothing else.
+    """
+    values = {(10, 0): 3, (10, 5): 2, (10, 10): 1}
+    if run_out:
+        values.update({(10, 15): 0, (11, 0): 2, (11, 40): 0})
+    rows = []
+    t = local(d, 9, 0)
+    while t <= local(d, 12, 0):
+        bikes = values.get((t.hour, t.minute), 5)
+        rows.append(obs("B", t, bikes, 20 - bikes))
+        t += timedelta(minutes=5)
+    return rows
+
+
+def test_backtest_reports_baseline_and_calibration(tmp_path):
+    # Weekday slot 40 (10:00-10:15) is the only profile bucket: from 3, 2, 1
+    # bikes the chance of running out is 0.45, 0.85, 0.95.
+    csv_path = tmp_path / "forecast" / "profile.csv"
+    csv_path.parent.mkdir()
+    drop_ge = [0.95, 0.85, 0.45] + [0.2] * (MAX_K - 3)
+    with open(csv_path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(build_profile.CSV_COLUMNS)
+        w.writerow(["B", 0, 40, 30, pg_array(drop_ge), pg_array([0.0] * MAX_K), -1, 1])
+    build_profile.meta_path(csv_path).write_text(
+        json.dumps(
+            {"train": ["2025-06-01", "2026-05-01"], "profile_built_at": "2026-12-01T00:00:00Z"}
+        )
+    )
+    rows = (
+        _baseline_day(date(2026, 5, 6), run_out=True)  # selection (Wed)
+        + _baseline_day(date(2026, 6, 3), run_out=True)  # test (Wed)
+        + _baseline_day(date(2026, 6, 4), run_out=False)  # test (Thu)
+    )
+    files = write_parquet(tmp_path / "h.parquet", rows)
+
+    result = backtest.run_backtest(
+        files,
+        csv_path,
+        select=(date(2026, 5, 1), date(2026, 6, 1)),
+        test=(date(2026, 6, 1), date(2026, 6, 9)),
+    )
+
+    # Baseline "warn when bikes <= k", k picked on May by hit rate - miss rate:
+    # k=1 warns at 10:10 only (1 hit; 11:40 missed): 1.0 - 0.5. k=2 adds 10:05
+    # and the 11:00 false alarm: 0.6667 - 0.5. k=3 adds 10:00: 0.75 - 0.5.
+    baseline = result["baseline"]
+    assert baseline["per_k"] == [
+        {"k": 1, "hit_rate": 1.0, "miss_rate": 0.5, "warnings": 1},
+        {"k": 2, "hit_rate": 0.6667, "miss_rate": 0.5, "warnings": 3},
+        {"k": 3, "hit_rate": 0.75, "miss_rate": 0.5, "warnings": 4},
+    ]
+    # Scored on the test days with k=1: 10:10 on Jun 3 (hit) and Jun 4 (false
+    # alarm); run-outs at 10:15 (warned) and 11:40 (missed) on Jun 3.
+    assert {key: v for key, v in baseline.items() if key != "per_k"} == {
+        "k": 1,
+        "hit_rate": 0.5,
+        "miss_rate": 0.5,
+        "warnings": 2,
+        "checked": 2,
+        "hits": 1,
+        "unscored": 0,
+        "events": 2,
+        "missed": 1,
+        "events_unscored": 0,
+    }
+
+    # Calibration on the test days: each probability is seen once a day, and
+    # comes true on Jun 3 only. 0.95 falls in the closed top band.
+    assert result["calibration"] == [
+        {"lo": 0.3, "hi": 0.4, "checked": 0, "hits": 0, "hit_rate": None},
+        {"lo": 0.4, "hi": 0.5, "checked": 2, "hits": 1, "hit_rate": 0.5},
+        {"lo": 0.5, "hi": 0.6, "checked": 0, "hits": 0, "hit_rate": None},
+        {"lo": 0.6, "hi": 0.7, "checked": 0, "hits": 0, "hit_rate": None},
+        {"lo": 0.7, "hi": 0.8, "checked": 0, "hits": 0, "hit_rate": None},
+        {"lo": 0.8, "hi": 0.9, "checked": 2, "hits": 1, "hit_rate": 0.5},
+        {"lo": 0.9, "hi": 1.0, "checked": 2, "hits": 1, "hit_rate": 0.5},
+    ]
+
+
 def test_backtest_refuses_overlapping_windows(tmp_path):
     csv_path = tmp_path / "profile.csv"
     csv_path.write_text(",".join(build_profile.CSV_COLUMNS) + "\n")
