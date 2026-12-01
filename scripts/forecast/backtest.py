@@ -14,7 +14,8 @@ follows the server:
 
 The threshold is chosen on the selection window only (max hit rate - miss
 rate, ties to the higher threshold) and then reported on the test window.
-Neither window may overlap the profile's training window or each other.
+Neither window may overlap the profile's training window or each other,
+and scoring the selection window never reads rows from before it.
 
     uv run --group forecast python scripts/forecast/backtest.py \\
         --data data/backfill --profile data/forecast/profile.csv \\
@@ -36,7 +37,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import build_profile
-import sql
+import forecast_sql
 
 from opsconsole.forecast.model import HORIZON_MINUTES
 
@@ -50,24 +51,31 @@ Window = tuple[date, date]
 
 
 def _counts_sql(
-    files: str | Sequence[str], lo: date, hi: date, lookahead: int, thresholds: Sequence[float]
+    files: str | Sequence[str],
+    lo: date,
+    hi: date,
+    lookahead: int,
+    lookback: int,
+    thresholds: Sequence[float],
 ) -> str:
-    scored = sql.scoring_sql(
-        sql.predictions_sql(
-            sql.windows_sql(sql.grid_sql(files, str(lo), str(hi), LOOKBACK_MINUTES, lookahead)),
+    scored = forecast_sql.scoring_sql(
+        forecast_sql.predictions_sql(
+            forecast_sql.windows_sql(
+                forecast_sql.grid_sql(files, str(lo), str(hi), lookback, lookahead)
+            ),
             "prof",
         )
     )
 
     def both(cond: str) -> str:
-        return " + ".join(f"count(*) FILTER (WHERE {cond.format(k=k)})" for k in sql.KINDS)
+        return " + ".join(f"count(*) FILTER (WHERE {cond.format(k=k)})" for k in forecast_sql.KINDS)
 
     event = "elig_{k} AND {k} = 0 AND {k}_prev > 0"
     thr_list = ", ".join(repr(float(t)) for t in thresholds)
     return f"""
 WITH s AS (
     SELECT * FROM ({scored})
-    WHERE t >= {sql.local_instant(str(lo))} AND t < {sql.local_instant(str(hi))}
+    WHERE t >= {forecast_sql.local_instant(str(lo))} AND t < {forecast_sql.local_instant(str(hi))}
 ),
 th AS (SELECT unnest(CAST([{thr_list}] AS DOUBLE[])) AS thr)
 SELECT thr,
@@ -82,16 +90,26 @@ GROUP BY thr
 """
 
 
-def _score(con, files, window: Window, thresholds: Sequence[float], log) -> dict[float, dict]:
-    """Counts per threshold over ``window``, accumulated a month at a time."""
+def _score(
+    con, files, window: Window, thresholds: Sequence[float], log, floor: date | None = None
+) -> dict[float, dict]:
+    """Counts per threshold over ``window``, accumulated a month at a time.
+
+    Rows before ``floor`` are never read: with ``floor`` = the training end,
+    the selection window is strictly separate from the training data, and
+    events in its first minutes without a prior value / 30 minutes of
+    coverage are simply not seen or are unscored.
+    """
     start, end = window
     totals = {thr: dict.fromkeys(_COUNTS, 0) for thr in thresholds}
-    for lo, hi in sql.month_chunks(start, end):
+    for lo, hi in forecast_sql.month_chunks(start, end):
         t0 = time.monotonic()
         # Outcomes never look past the window (selection must not peek at test).
         lookahead = HORIZON_MINUTES if hi < end else 0
+        # Chunks start at local midnights, so lo > floor means >= 1 day > lookback.
+        lookback = 0 if floor is not None and lo <= floor else LOOKBACK_MINUTES
         for thr, *values in con.execute(
-            _counts_sql(files, lo, hi, lookahead, thresholds)
+            _counts_sql(files, lo, hi, lookahead, lookback, thresholds)
         ).fetchall():
             for name, v in zip(_COUNTS, values):
                 totals[thr][name] += v
@@ -143,14 +161,14 @@ def run_backtest(
     train = tuple(date.fromisoformat(d) for d in meta["train"])
     _check_windows(train, select, test)
 
-    with sql.work_connection(profile_csv.parent) as con:
-        con.execute(f"CREATE TABLE prof AS {sql.profile_sql(str(profile_csv))}")
+    with forecast_sql.work_connection(profile_csv.parent) as con:
+        con.execute(f"CREATE TABLE prof AS {forecast_sql.profile_sql(str(profile_csv))}")
         log(f"selection window {select[0]}..{select[1]}")
-        selection = _score(con, files, select, THRESHOLDS, log)
+        selection = _score(con, files, select, THRESHOLDS, log, floor=train[1])
         threshold = choose_threshold(selection)
         log(f"threshold {threshold}; test window {test[0]}..{test[1]}")
         result = _score(con, files, test, [threshold], log)[threshold]
-        unmapped = sql.unmapped_station_ids(con, files, str(test[0]), str(test[1]))
+        unmapped = forecast_sql.unmapped_station_ids(con, files, str(test[0]), str(test[1]))
 
     hit_rate, miss_rate = _rates(result)
     return {
@@ -201,8 +219,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--out", type=Path, required=True, help="backtest JSON to write")
     args = p.parse_args(argv)
 
+    meta = build_profile.meta_path(args.profile)
+    if not meta.exists():
+        p.error(f"{meta} not found: run build_profile.py first")
     t0 = time.monotonic()
-    files = sql.backfill_files(args.data, args.select[0], args.test[1])
+    files = forecast_sql.backfill_files(args.data, args.select[0], args.test[1])
     try:
         summary = run_backtest(files, args.profile, args.select, args.test)
     except ValueError as e:

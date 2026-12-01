@@ -20,7 +20,7 @@ duckdb = pytest.importorskip("duckdb")
 from opsconsole.forecast.model import MAX_K, run_out_probability, slot_of
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "forecast"))
-sql = importlib.import_module("sql")
+forecast_sql = importlib.import_module("forecast_sql")
 build_profile = importlib.import_module("build_profile")
 backtest = importlib.import_module("backtest")
 
@@ -97,23 +97,28 @@ def test_grid_takes_last_obs_per_5min(tmp_path):
     con = duckdb.connect()
     got = con.execute(
         "SELECT station_id, epoch(t)::BIGINT, bikes, docks, is_installed, is_renting, "
-        f"is_returning FROM ({sql.grid_sql(files, '2026-06-01', '2026-06-02')}) ORDER BY t"
+        f"is_returning FROM ({forecast_sql.grid_sql(files, '2026-06-01', '2026-06-02')}) ORDER BY t"
     ).fetchall()
     t0 = int(at("2026-06-01T16:00:00").timestamp())
     assert got == [
         ("A", t0, 3, 17, True, False, True),
         ("A", t0 + 300, 9, 11, True, True, True),
     ]
-    assert sql.unmapped_station_ids(con, files, "2026-06-01", "2026-06-02") == {"legacy-7"}
+    assert forecast_sql.unmapped_station_ids(con, files, "2026-06-01", "2026-06-02") == {"legacy-7"}
 
 
-def _weekday_history(days: list[date], dip: dict[date, int]) -> list[dict]:
-    """10 bikes 7:00-9:30 local every 5 min; from 8:20 on, ``dip[day]`` fewer."""
+def _weekday_history(days: list[date], dip: dict[date, int], empty: set[date]) -> list[dict]:
+    """10 bikes 7:00-9:30 local every 5 min; from 8:20 on, ``dip[day]`` fewer.
+
+    On ``empty`` days the station has 0 bikes at 7:30, 7:35 and 7:40 (slot 30).
+    """
     rows = []
     for d in days:
         t = local(d, 7, 0)
         while t <= local(d, 9, 30):
             bikes = 10 - (dip[d] if t >= local(d, 8, 20) else 0)
+            if d in empty and local(d, 7, 30) <= t <= local(d, 7, 40):
+                bikes = 0
             rows.append(obs("A", t, bikes, 20 - bikes))
             t += timedelta(minutes=5)
     return rows
@@ -126,7 +131,8 @@ def test_drop_ge_from_known_history(tmp_path):
     # day's dip at 8:20 inside their 30-minute window.
     days = [date(2025, 5, d) for d in range(26, 31)] + [date(2025, 6, d) for d in range(2, 7)]
     drops = [0, 1, 1, 2, 2, 2, 3, 3, 3, 3]
-    files = write_parquet(tmp_path / "h.parquet", _weekday_history(days, dict(zip(days, drops))))
+    history = _weekday_history(days, dict(zip(days, drops)), empty=set(days[:2]))
+    files = write_parquet(tmp_path / "h.parquet", history)
     out = tmp_path / "forecast" / "profile.csv"
 
     stats = build_profile.build_profile(files, date(2025, 5, 26), date(2025, 6, 7), out)
@@ -145,6 +151,12 @@ def test_drop_ge_from_known_history(tmp_path):
     # 3x0, 6x-1, 9x-2, 12x-3 (30 values) is -2; docks mirror it.
     assert float(r["bikes_net_median"]) == -2.0
     assert float(r["docks_net_median"]) == 2.0
+    # Rows already at 0 bikes are not part of the bikes profile (it is
+    # P(drop >= k | bikes > 0)): slot 30 has 30 docks rows but only 24 bikes
+    # rows, and n is the smaller count. Its bikes never drop from 10 there.
+    empty_slot = rows[("A", 0, 30)]
+    assert int(empty_slot["n"]) == 24
+    assert parse_array(empty_slot["bikes_drop_ge"]) == [0.0] * MAX_K
     # weekends have no data, and every written bucket meets MIN_SAMPLES
     assert all(k[1] == 0 for k in rows)
     assert all(int(v["n"]) >= 20 for v in rows.values())
@@ -158,9 +170,12 @@ def test_drop_ge_from_known_history(tmp_path):
 
 def test_sql_and_python_agree(tmp_path):
     rng = random.Random(7)
-    start = datetime(2026, 3, 6, 20, 0, tzinfo=UTC)  # Fri evening -> Sun DST switch
+    starts = (
+        datetime(2026, 3, 6, 20, 0, tzinfo=UTC),  # Fri evening -> Sun spring-forward
+        datetime(2026, 10, 30, 20, 0, tzinfo=UTC),  # Fri evening -> Sun fall-back (1 am twice)
+    )
     rows = []
-    for sid in ("S1", "S2", "S3"):
+    for sid, start in [(sid, start) for sid in ("S1", "S2", "S3") for start in starts]:
         for i in range(44 * 12):
             rows.append(
                 obs(
@@ -194,12 +209,12 @@ def test_sql_and_python_agree(tmp_path):
             w.writerow([sid, day_type, slot, 25, pg_array(b), pg_array(d), -1.0, 1.0])
 
     con = duckdb.connect()
-    con.execute(f"CREATE TABLE prof AS {sql.profile_sql(str(csv_path))}")
-    preds = sql.predictions_sql(
-        sql.windows_sql(sql.grid_sql(files, "2026-03-06", "2026-03-09")), "prof"
+    con.execute(f"CREATE TABLE prof AS {forecast_sql.profile_sql(str(csv_path))}")
+    preds = forecast_sql.predictions_sql(
+        forecast_sql.windows_sql(forecast_sql.grid_sql(files, "2026-03-06", "2026-11-03")), "prof"
     )
     warn_cols = ", ".join(
-        f"{sql.warn_sql('p_bikes', thr)}, {sql.warn_sql('p_docks', thr)}"
+        f"{forecast_sql.warn_sql('p_bikes', thr)}, {forecast_sql.warn_sql('p_docks', thr)}"
         for thr in backtest.THRESHOLDS
     )
     got = con.execute(
@@ -207,7 +222,15 @@ def test_sql_and_python_agree(tmp_path):
         f"is_returning, p_bikes, p_docks, {warn_cols} FROM ({preds})"
     ).fetchall()
 
-    assert len(got) > 1000
+    assert len(got) > 3000
+    # both 1:00-1:59 am hours of the fall-back day are in the grid
+    repeated = [
+        e
+        for _, e, *_ in got
+        if datetime.fromtimestamp(e, NY).date() == date(2026, 11, 1)
+        and datetime.fromtimestamp(e, NY).hour == 1
+    ]
+    assert len({datetime.fromtimestamp(e, NY).utcoffset() for e in repeated}) == 2
     forecast = 0
     for (
         station,
@@ -286,12 +309,30 @@ def test_backtest_counts_miss_and_unscored(tmp_path):
 
     select_day = date(2026, 5, 6)  # Wed
     day1, day2 = date(2026, 6, 3), date(2026, 6, 4)  # Wed, Thu
+    day3, day4 = date(2026, 6, 5), date(2026, 6, 8)  # Fri, Mon
     rows = _day_with_hit_and_miss(select_day) + _day_with_hit_and_miss(day1)
     # Day 2: missing poll at 10:35 -> 10:00 is checkable (false alarm), 10:05
     # and 10:10 are unscored; the 10:50 run-out has a gap before it -> unscored.
     day2_rows = _scenario_day(day2, gap=local(day2, 10, 35))
     _set(day2_rows, local(day2, 10, 50), num_bikes_available=0)
     rows += day2_rows
+    # Day 3: the only run-out is at 10:40 = exactly 30 min after the 10:10
+    # warning: a hit for 10:10 (zero at t+30), and warned (10:10 is b-6);
+    # 10:00 and 10:05 are false alarms.
+    day3_rows = _scenario_day(day3)
+    _set(day3_rows, local(day3, 10, 40), num_bikes_available=0)
+    # Day 4: run-out at 10:45; the nearest warning (10:10) is b-7 -> missed,
+    # and all three warnings are false alarms.
+    day4_rows = _scenario_day(day4)
+    _set(day4_rows, local(day4, 10, 45), num_bikes_available=0)
+    rows += day3_rows + day4_rows
+    # Training data just before the selection window: 5 bikes until 23:55,
+    # then 0 at 00:00 on May 1. Selection scoring must not read training
+    # rows, so this is not a (missed) run-out event in the selection window.
+    t = local(date(2026, 4, 30), 23, 30)
+    while t <= local(date(2026, 5, 1), 0, 30):
+        rows.append(obs("A", t, 0 if t == local(date(2026, 5, 1), 0, 0) else 5, 10))
+        t += timedelta(minutes=5)
     rows.append({**obs(None, local(day1, 9, 0), 3, 3), "station_id": "legacy-1"})
     files = write_parquet(tmp_path / "h.parquet", rows)
 
@@ -299,7 +340,7 @@ def test_backtest_counts_miss_and_unscored(tmp_path):
         files,
         csv_path,
         select=(date(2026, 5, 1), date(2026, 6, 1)),
-        test=(date(2026, 6, 1), date(2026, 6, 8)),
+        test=(date(2026, 6, 1), date(2026, 6, 9)),
     )
 
     # Selection: 0.3-0.6 tie at hit 1.0 - miss 0.5; 0.7 never warns -> the
@@ -310,22 +351,24 @@ def test_backtest_counts_miss_and_unscored(tmp_path):
     assert per[0.6] == {"threshold": 0.6, "hit_rate": 1.0, "miss_rate": 0.5, "warnings": 3}
     assert per[0.7] == {"threshold": 0.7, "hit_rate": None, "miss_rate": 1.0, "warnings": 0}
 
-    # Test window at 0.6: 6 warnings = 3 hits (day 1) + 1 false alarm + 2
-    # unscored (day 2); events = 1 warned + 1 missed (day 1) + 1 unscored.
-    assert result["warnings"] == 6
-    assert result["checked"] == 4
-    assert result["hits"] == 3
+    # Test window at 0.6: 12 warnings = 3 hits (day 1) + 1 false alarm + 2
+    # unscored (day 2) + 1 hit + 2 false alarms (day 3) + 3 false alarms
+    # (day 4); events = warned + missed (day 1), unscored (day 2), warned
+    # (day 3), missed (day 4).
+    assert result["warnings"] == 12
+    assert result["checked"] == 10
+    assert result["hits"] == 4
     assert result["unscored"] == 2
-    assert result["hit_rate"] == 0.75
-    assert result["events"] == 2
-    assert result["missed"] == 1
+    assert result["hit_rate"] == 0.4
+    assert result["events"] == 4
+    assert result["missed"] == 2
     assert result["events_unscored"] == 1
     assert result["miss_rate"] == 0.5
     assert result["unmapped_stations"] == 1
     assert result["method"] == "change-profile"
     assert result["train"] == ["2025-06-01", "2026-05-01"]
     assert result["select"] == ["2026-05-01", "2026-06-01"]
-    assert result["test"] == ["2026-06-01", "2026-06-08"]
+    assert result["test"] == ["2026-06-01", "2026-06-09"]
     assert result["profile_built_at"] == "2026-12-01T00:00:00Z"
     assert not (csv_path.parent / "tmp").exists()
 
@@ -350,3 +393,25 @@ def test_backtest_refuses_overlapping_windows(tmp_path):
             (date(2026, 5, 1), date(2026, 6, 2)),
             (date(2026, 6, 1), date(2026, 7, 1)),
         )
+
+
+def test_backtest_cli_needs_profile_meta(tmp_path, capsys):
+    csv_path = tmp_path / "profile.csv"
+    csv_path.write_text(",".join(build_profile.CSV_COLUMNS) + "\n")
+    with pytest.raises(SystemExit) as exc:
+        backtest.main(
+            [
+                "--data",
+                str(tmp_path),
+                "--profile",
+                str(csv_path),
+                "--select",
+                "2026-05-01..2026-06-01",
+                "--test",
+                "2026-06-01..2026-09-28",
+                "--out",
+                str(tmp_path / "b.json"),
+            ]
+        )
+    assert exc.value.code == 2
+    assert "run build_profile.py first" in capsys.readouterr().err
