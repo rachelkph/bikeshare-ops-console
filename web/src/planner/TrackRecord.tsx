@@ -67,6 +67,9 @@ function Body({ record, failed, onRetry }: Props) {
   return (
     <>
       <p className="tr-source">{record.label}</p>
+      {record.source === "backtest" ? (
+        <p className="tr-switch">Live results replace this after 7 days of checked warnings.</p>
+      ) : null}
       <p className="tr-hit">
         <span className="tr-big">
           {record.hit_rate === null ? "—" : formatPercent(record.hit_rate)}

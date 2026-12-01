@@ -19,6 +19,13 @@ export function formatPercent(x: number): string {
   return `${Math.round(x * 100)}%`;
 }
 
+/** An ISO instant as local "h:mm" (12-hour, no leading zero): "2026-11-28T11:57Z" -> "6:57" in New York. */
+export function clockTime(iso: string): string {
+  const d = new Date(iso);
+  const hour = d.getHours() % 12 || 12;
+  return `${hour}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 export function formatCount(n: number): string {
   return n.toLocaleString("en-US");
 }

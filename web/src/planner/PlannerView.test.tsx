@@ -34,9 +34,12 @@ const stations = [
   makeStation({ station_id: "C3", name: "Quiet Pl" }),
 ];
 
+// 6:57 in the test machine's own time zone, whatever that is.
+const MADE_AT = new Date(2026, 10, 28, 6, 57).toISOString();
+
 const FORECAST: ForecastResponse = {
   status: "ok",
-  made_at: "2026-11-28T11:57:00+00:00",
+  made_at: MADE_AT,
   threshold: 0.6,
   items: [
     {
@@ -123,6 +126,26 @@ test("rows lead with the chance; a rough time only when it's under 30 min", asyn
   expect(
     within(panel).getByText(/Stations that are already empty or full are on the/),
   ).toHaveTextContent("Stations that are already empty or full are on the Operator tab.");
+});
+
+test("says when the list was updated, and when a refresh failed", async () => {
+  const { rerender } = render(<PlannerView />);
+  const panel = screen.getByRole("complementary", { name: /likely to run out/i });
+  expect(await within(panel).findByText("Updated 6:57")).toBeInTheDocument();
+
+  // The next poll's refresh fails: the old list stays, and says so.
+  getForecast.mockRejectedValueOnce(new Error("network"));
+  setLive("2026-11-28T12:02:00.000Z");
+  rerender(<PlannerView />);
+  expect(await within(panel).findByText("Updated 6:57 · couldn't refresh")).toBeInTheDocument();
+  expect(within(panel).getByText("Out of bikes")).toBeInTheDocument();
+});
+
+test("a failed prediction says the forecast is unavailable", async () => {
+  getForecast.mockResolvedValue({ ...FORECAST, status: "unavailable", items: [] });
+  render(<PlannerView />);
+  expect(await screen.findByText("Forecast is temporarily unavailable.")).toBeInTheDocument();
+  expect(screen.queryByText(/No stations look likely/)).toBeNull();
 });
 
 test("an empty forecast says nothing is likely to run out", async () => {

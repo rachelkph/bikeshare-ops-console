@@ -91,7 +91,8 @@ export interface ForecastItem {
 
 /** `/api/forecast`. Items come ordered: bikes first, then riskiest, then station name. */
 export interface ForecastResponse {
-  status: "ok" | "no_profile";
+  /** "unavailable": the latest poll's prediction didn't happen (not "nothing at risk"). */
+  status: "ok" | "no_profile" | "unavailable";
   made_at: string | null;
   threshold: number | null;
   items: ForecastItem[];

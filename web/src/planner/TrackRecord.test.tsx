@@ -46,6 +46,10 @@ test("track record shows backtest label and miss rate", () => {
   expect(within(card).getByText("5 run-outs couldn't be checked")).toBeInTheDocument();
   // No daily data, no chart.
   expect(within(card).queryByRole("list", { name: /daily/i })).toBeNull();
+  // Says when the live numbers take over.
+  expect(
+    within(card).getByText("Live results replace this after 7 days of checked warnings."),
+  ).toBeInTheDocument();
 });
 
 test("track record shows live label and daily bars", () => {
@@ -53,6 +57,7 @@ test("track record shows live label and daily bars", () => {
   const card = screen.getByRole("region", { name: "Track record" });
   expect(within(card).getByText("Last 7 days")).toBeInTheDocument();
   expect(within(card).getByText("75%")).toBeInTheDocument();
+  expect(within(card).queryByText(/Live results replace this/)).toBeNull();
   const chart = within(card).getByRole("list", { name: "Daily hit rate" });
   const bars = within(chart).getAllByRole("listitem");
   // The window can touch 8 calendar dates; the chart shows the latest 7.

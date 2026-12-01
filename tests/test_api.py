@@ -455,6 +455,7 @@ BACKTEST_META = {
     "unscored": 40,
     "events": 900,
     "events_unscored": 12,
+    "test": ["2026-06-01", "2026-09-28"],
 }
 
 
@@ -545,8 +546,12 @@ def test_forecast_items_from_latest_run(db, client):
     assert c_item["probability"] == 0.6667
 
 
-def test_forecast_latest_poll_with_zero_warnings_is_empty(db, client):
-    """A poll that predicted nothing shows an empty list, not the prior poll's warnings."""
+def test_forecast_latest_poll_with_zero_warnings_is_unavailable(db, client):
+    """No warnings for the latest poll: never the prior poll's, and not "nothing at risk".
+
+    The latest warnings (T - 10 min) are older than the latest ok poll, so
+    the prediction for that poll is taken to have failed.
+    """
     _set_threshold(db, 0.5)
     a = _forecast_station(db, "a")
     _forecast_latest(db, a)
@@ -556,9 +561,12 @@ def test_forecast_latest_poll_with_zero_warnings_is_empty(db, client):
     db.commit()
 
     body = client.get("/api/forecast").json()
-    assert body["status"] == "ok"
-    assert body["made_at"] == T.isoformat()
-    assert body["items"] == []
+    assert body == {
+        "status": "unavailable",
+        "made_at": T.isoformat(),
+        "threshold": 0.5,
+        "items": [],
+    }
 
 
 def test_track_record_endpoint_computes_when_nothing_is_stored(db, client):

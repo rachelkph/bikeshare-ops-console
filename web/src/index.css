@@ -1372,6 +1372,13 @@ button {
   font-weight: 600;
 }
 
+.tr-card .tr-switch {
+  margin-top: 2px;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .tr-card .tr-hit {
   display: flex;
   flex-direction: column;
@@ -1477,6 +1484,13 @@ button {
 
 .fc-subtitle::before {
   content: "· ";
+}
+
+.fc-updated {
+  margin: 8px 20px 0;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .fc-figure {

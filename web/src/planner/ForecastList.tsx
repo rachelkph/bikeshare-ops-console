@@ -6,7 +6,7 @@
 // the current count.
 
 import type { ForecastItem, ForecastKind, ForecastResponse } from "../api";
-import { formatPercent, groupForecast } from "./plannerModel";
+import { clockTime, formatPercent, groupForecast } from "./plannerModel";
 
 const GROUPS: { kind: ForecastKind; title: string }[] = [
   { kind: "bikes", title: "Out of bikes" },
@@ -95,7 +95,7 @@ function Message({ text, onRetry }: { text: string; onRetry?: () => void }) {
 
 interface Props {
   forecast: ForecastResponse | null;
-  /** The last load failed (and there's no earlier forecast to show). */
+  /** The last load failed (any earlier forecast is still shown). */
   failed: boolean;
   onRetry: () => void;
   selectedKey: string | null;
@@ -112,6 +112,9 @@ function Body({ forecast, failed, onRetry, selectedKey, onSelect }: Props) {
   }
   if (forecast.status === "no_profile") {
     return <Message text="Forecast data hasn't been loaded yet." />;
+  }
+  if (forecast.status === "unavailable") {
+    return <Message text="Forecast is temporarily unavailable." />;
   }
   if (forecast.items.length === 0) {
     return <Message text="No stations look likely to run out in the next 30 min." />;
@@ -141,7 +144,16 @@ function Body({ forecast, failed, onRetry, selectedKey, onSelect }: Props) {
   );
 }
 
+/** "Updated 6:57", plus " · couldn't refresh" when the latest load failed. */
+function updatedText(forecast: ForecastResponse | null, failed: boolean): string | null {
+  if (forecast === null || forecast.made_at === null) {
+    return null;
+  }
+  return `Updated ${clockTime(forecast.made_at)}${failed ? " · couldn't refresh" : ""}`;
+}
+
 export default function ForecastList(props: Props) {
+  const updated = updatedText(props.forecast, props.failed);
   return (
     <aside className="panel float-right planner-list" aria-labelledby="fc-title">
       <div className="op-queue-title fc-head">
@@ -150,6 +162,7 @@ export default function ForecastList(props: Props) {
         </h2>
         <span className="fc-subtitle">next 30 min</span>
       </div>
+      {updated !== null ? <p className="fc-updated">{updated}</p> : null}
       <div className="op-queue-body">
         <Body {...props} />
         <p className="fc-note">

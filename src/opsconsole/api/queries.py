@@ -137,6 +137,10 @@ def _forecast_item_json(row: tuple, day_type: int, slot: int) -> dict:
     }
 
 
+# Any warning made at or after the latest ok poll? (Uses the BRIN on made_at.)
+_FORECAST_MADE_SINCE_SQL = "SELECT EXISTS (SELECT 1 FROM forecast_warnings WHERE made_at >= %s)"
+
+
 def forecast(conn: psycopg.Connection) -> dict:
     """The ``/api/forecast`` body: the latest poll's run-out warnings.
 
@@ -149,6 +153,10 @@ def forecast(conn: psycopg.Connection) -> dict:
     here (``model.reason_text``) from the kind, the count stored with the
     warning, that rounded probability and ``made_at``'s slot, so it always
     quotes the same percent the row shows.
+
+    A failed prediction must not read as "nothing at risk": when the latest
+    ok poll has no warnings and the newest warning (``max(made_at)``) is
+    older than that poll, the status is ``"unavailable"`` (items empty).
     """
     threshold_row = conn.execute(_FORECAST_THRESHOLD_SQL).fetchone()
     if threshold_row is None:
@@ -161,6 +169,13 @@ def forecast(conn: psycopg.Connection) -> dict:
     made_at = poll_row[0]
 
     rows = conn.execute(_FORECAST_ITEMS_SQL, {"made_at": made_at}).fetchall()
+    if not rows and not conn.execute(_FORECAST_MADE_SINCE_SQL, (made_at,)).fetchone()[0]:
+        return {
+            "status": "unavailable",
+            "made_at": made_at.isoformat(),
+            "threshold": threshold,
+            "items": [],
+        }
     return {
         "status": "ok",
         "made_at": made_at.isoformat(),

@@ -14,6 +14,7 @@ from opsconsole.db import PollRecord, record_poll
 from opsconsole.forecast.model import slot_of
 from opsconsole.forecast.store import (
     ProfileLoadError,
+    backtest_label,
     load_profile,
     predict_and_record,
     purge_forecast,
@@ -612,6 +613,7 @@ BACKTEST_META = {
     "unscored": 40,
     "events": 900,
     "events_unscored": 12,
+    "test": ["2025-12-01", "2026-02-01"],  # end exclusive: the last day tested is Jan 31
 }
 
 
@@ -620,6 +622,19 @@ def _set_backtest(db, meta=BACKTEST_META):
         "INSERT INTO forecast_meta (key, value) VALUES ('backtest', %s), ('threshold', %s)",
         (Jsonb(meta), Jsonb(meta["threshold"])),
     )
+
+
+def test_backtest_label_names_the_test_window():
+    assert backtest_label({"test": ["2026-06-01", "2026-09-28"]}) == (
+        "Tested on past data (Jun–Sep 2026)"
+    )
+    assert backtest_label({"test": ["2026-06-01", "2026-07-01"]}) == "Tested on past data (Jun 2026)"
+    assert backtest_label({"test": ["2025-12-01", "2026-02-01"]}) == (
+        "Tested on past data (Dec 2025–Jan 2026)"
+    )
+    # No (or an unreadable) window: no dates, rather than wrong ones.
+    assert backtest_label({}) == "Tested on past data"
+    assert backtest_label({"test": ["nonsense"]}) == "Tested on past data"
 
 
 def test_track_record_backtest_until_7_days(db):
@@ -645,7 +660,7 @@ def test_track_record_backtest_until_7_days(db):
     record = track_record(db, now)
     assert record == {
         "source": "backtest",
-        "label": "Tested on past data (Jun–Sep 2026)",
+        "label": "Tested on past data (Dec 2025–Jan 2026)",
         "hit_rate": 0.61,
         "miss_rate": 0.34,
         "checked": 1200,

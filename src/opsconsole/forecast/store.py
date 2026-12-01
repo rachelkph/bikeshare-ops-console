@@ -23,7 +23,7 @@ from __future__ import annotations
 import csv
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -297,10 +297,34 @@ TZ = ZoneInfo("America/New_York")
 _CURSOR_KEY = "scored_through"
 
 LABELS = {
-    "backtest": "Tested on past data (Jun–Sep 2026)",
+    "backtest": "Tested on past data",
     "live": "Last 7 days",
     "none": "No track record yet",
 }
+
+
+def backtest_label(backtest: dict) -> str:
+    """"Tested on past data (Jun–Sep 2026)", from the backtest's ``test`` window.
+
+    ``test`` is ``[start, end)`` as ISO dates, so the last month named is the
+    one holding the day before ``end``. Without a readable window the label
+    names no dates at all.
+    """
+    try:
+        start_text, end_text = backtest["test"]
+        first = date.fromisoformat(start_text)
+        last = date.fromisoformat(end_text) - timedelta(days=1)
+    except (KeyError, TypeError, ValueError):
+        return LABELS["backtest"]
+    if first > last:
+        return LABELS["backtest"]
+    if (first.year, first.month) == (last.year, last.month):
+        span = f"{first:%b %Y}"
+    elif first.year == last.year:
+        span = f"{first:%b}–{last:%b %Y}"
+    else:
+        span = f"{first:%b %Y}–{last:%b %Y}"
+    return f"{LABELS['backtest']} ({span})"
 
 
 @dataclass(frozen=True)
@@ -531,7 +555,7 @@ def track_record(conn: psycopg.Connection, now: datetime, days: int = 7) -> dict
     if backtest is not None:
         return {
             "source": "backtest",
-            "label": LABELS["backtest"],
+            "label": backtest_label(backtest),
             "hit_rate": backtest.get("hit_rate"),
             "miss_rate": backtest.get("miss_rate"),
             "checked": backtest.get("checked"),
