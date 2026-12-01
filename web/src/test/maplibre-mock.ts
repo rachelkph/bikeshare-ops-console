@@ -20,6 +20,8 @@ export class Map {
   layers: { id: string; [key: string]: unknown }[] = [];
   handlers: { type: string; layer: string | null; fn: Handler }[] = [];
   paint: { layer: string; prop: string; value: unknown }[] = [];
+  /** Images added with addImage, by id (cleared by setStyle, like the real map). */
+  images = new globalThis.Map<string, { width: number; height: number; data: Uint8Array }>();
   removed = false;
   canvas = { style: { cursor: "" } };
   /** Every setStyle call, in order, with its options. */
@@ -80,6 +82,25 @@ export class Map {
     return this.layers.find((l) => l.id === id);
   }
 
+  addImage(
+    id: string,
+    image: { width: number; height: number; data: Uint8Array },
+    _options?: unknown,
+  ): void {
+    if (this.images.has(id)) {
+      throw new Error(`An image named "${id}" already exists.`);
+    }
+    this.images.set(id, image);
+  }
+
+  hasImage(id: string): boolean {
+    return this.images.has(id);
+  }
+
+  removeImage(id: string): void {
+    this.images.delete(id);
+  }
+
   setPaintProperty(layer: string, prop: string, value: unknown): void {
     this.paint.push({ layer, prop, value });
   }
@@ -89,6 +110,7 @@ export class Map {
     this.style = style;
     this.sources.clear();
     this.layers = [];
+    this.images.clear();
   }
 
   getZoom(): number {

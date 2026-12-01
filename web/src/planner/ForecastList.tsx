@@ -1,0 +1,150 @@
+// The Planner's right panel: stations likely to run out in the next 30
+// minutes, grouped "Out of bikes" then "Out of docks" in the API's order.
+// A selected row opens in place with the reason, the current count and the
+// chance it runs out.
+
+import type { ForecastItem, ForecastKind, ForecastResponse } from "../api";
+import { formatPercent, groupForecast } from "./plannerModel";
+
+const GROUPS: { kind: ForecastKind; title: string }[] = [
+  { kind: "bikes", title: "Out of bikes" },
+  { kind: "docks", title: "Out of docks" },
+];
+
+// Dot colors reuse the Operator's: red = out of bikes, amber = out of docks.
+const DOT_CLASS: Record<ForecastKind, string> = {
+  bikes: "kind-dot kind-dot--empty",
+  docks: "kind-dot kind-dot--full",
+};
+
+/** Identifies one warning: a station could in principle appear once per kind. */
+export function forecastKey(item: Pick<ForecastItem, "station_id" | "kind">): string {
+  return `${item.station_id}:${item.kind}`;
+}
+
+function currentCount(item: ForecastItem): string | null {
+  const n = item.kind === "bikes" ? item.bikes : item.docks;
+  if (n === null) {
+    return null;
+  }
+  const noun = item.kind === "bikes" ? (n === 1 ? "bike" : "bikes") : n === 1 ? "dock" : "docks";
+  return `${n} ${noun} now`;
+}
+
+function ForecastRow({
+  item,
+  open,
+  onSelect,
+}: {
+  item: ForecastItem;
+  open: boolean;
+  onSelect: (item: ForecastItem) => void;
+}) {
+  const count = currentCount(item);
+  const detailId = `forecast-detail-${forecastKey(item)}`;
+  return (
+    <li className={open ? "alert-item alert-item--open" : "alert-item"}>
+      <button
+        type="button"
+        className="alert-row"
+        aria-expanded={open}
+        aria-controls={open ? detailId : undefined}
+        onClick={() => onSelect(item)}
+      >
+        <span className={DOT_CLASS[item.kind]} aria-hidden="true" />
+        <span className="alert-name">{item.name}</span>
+        <span className="fc-eta">~{item.eta_minutes} min</span>
+      </button>
+      {open ? (
+        <div id={detailId} className="fc-detail">
+          <p className="fc-reason">{item.reason}</p>
+          <p className="fc-facts">
+            {count !== null ? <span>{count}</span> : null}
+            <span>{formatPercent(item.probability)} chance</span>
+          </p>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function Message({ text, onRetry }: { text: string; onRetry?: () => void }) {
+  return (
+    <div className="planner-message">
+      <p>{text}</p>
+      {onRetry !== undefined ? (
+        <button type="button" className="btn btn--ghost planner-retry" onClick={onRetry}>
+          Try again
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+interface Props {
+  forecast: ForecastResponse | null;
+  /** The last load failed (and there's no earlier forecast to show). */
+  failed: boolean;
+  onRetry: () => void;
+  selectedKey: string | null;
+  onSelect: (item: ForecastItem) => void;
+}
+
+function Body({ forecast, failed, onRetry, selectedKey, onSelect }: Props) {
+  if (forecast === null) {
+    return failed ? (
+      <Message text="Couldn't load the forecast." onRetry={onRetry} />
+    ) : (
+      <Message text="Loading…" />
+    );
+  }
+  if (forecast.status === "no_profile") {
+    return <Message text="Forecast data hasn't been loaded yet." />;
+  }
+  if (forecast.items.length === 0) {
+    return <Message text="No stations look likely to run out in the next 30 min." />;
+  }
+  const groups = groupForecast(forecast.items);
+  return (
+    <>
+      {GROUPS.filter((g) => groups[g.kind].length > 0).map((g) => (
+        <section key={g.kind} className="alert-group" aria-labelledby={`fc-group-${g.kind}`}>
+          <h3 id={`fc-group-${g.kind}`} className="alert-group-title">
+            {g.title}
+            <span className="alert-group-count">{groups[g.kind].length}</span>
+          </h3>
+          <ul className="alert-group-list">
+            {groups[g.kind].map((item) => (
+              <ForecastRow
+                key={forecastKey(item)}
+                item={item}
+                open={forecastKey(item) === selectedKey}
+                onSelect={onSelect}
+              />
+            ))}
+          </ul>
+        </section>
+      ))}
+    </>
+  );
+}
+
+export default function ForecastList(props: Props) {
+  return (
+    <aside className="panel float-right planner-list" aria-labelledby="fc-title">
+      <div className="op-queue-title fc-head">
+        <h2 id="fc-title" className="fc-title">
+          Likely to run out
+        </h2>
+        <span className="fc-subtitle">next 30 min</span>
+      </div>
+      <div className="op-queue-body">
+        <Body {...props} />
+        <p className="fc-note">
+          Stations that are already empty or full are on the{" "}
+          <a href="#/operator">Operator tab</a>.
+        </p>
+      </div>
+    </aside>
+  );
+}

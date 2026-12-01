@@ -70,6 +70,52 @@ export interface History {
   points: HistoryPoint[];
 }
 
+export type ForecastKind = "bikes" | "docks";
+
+/** One run-out warning from `/api/forecast`: this station will likely hit 0 of `kind`. */
+export interface ForecastItem {
+  station_id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  kind: ForecastKind;
+  /** 0–1 chance it runs out within the next 30 minutes. */
+  probability: number;
+  eta_minutes: number;
+  reason: string;
+  /** Current counts; null if the station has no latest snapshot. */
+  bikes: number | null;
+  docks: number | null;
+}
+
+/** `/api/forecast`. Items come ordered: bikes first, then soonest eta, then riskiest. */
+export interface ForecastResponse {
+  status: "ok" | "no_profile";
+  made_at: string | null;
+  threshold: number | null;
+  items: ForecastItem[];
+}
+
+export interface TrackRecordDay {
+  /** A calendar date in America/New_York, "YYYY-MM-DD". */
+  date: string;
+  hit_rate: number | null;
+  checked: number;
+}
+
+/** `/api/forecast/track-record`. With `source: "none"` every number is null. */
+export interface TrackRecord {
+  source: "live" | "backtest" | "none";
+  label: string;
+  hit_rate: number | null;
+  miss_rate: number | null;
+  checked: number | null;
+  unscored: number | null;
+  events_unscored: number | null;
+  daily: TrackRecordDay[];
+  threshold: number | null;
+}
+
 // Stripped of any trailing slash(es): every call below joins this with a
 // path that already starts with "/", so an unstripped "https://host/"
 // would produce "https://host//api/...".
@@ -125,6 +171,14 @@ export async function getHistory(stationId: string, hours = 6): Promise<History>
   return getJson(
     `/api/stations/${encodeURIComponent(stationId)}/history?hours=${hours}`,
   );
+}
+
+export async function getForecast(): Promise<ForecastResponse> {
+  return getJson("/api/forecast");
+}
+
+export async function getTrackRecord(): Promise<TrackRecord> {
+  return getJson("/api/forecast/track-record");
 }
 
 /** Requires an admin bearer token; the server 401s ("Admin sign-in required") without one. */

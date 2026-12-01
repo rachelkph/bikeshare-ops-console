@@ -308,8 +308,7 @@ button {
    .panel        floating card (radius + shadow)
    .stage        full-bleed area under the top bar; holds .stage-map and floats
    .float-left   left column of panels over the map
-   .float-right  full-height right panel over the map
-   .page         centered single card on a quiet dotted backdrop */
+   .float-right  full-height right panel over the map */
 
 .panel {
   background: var(--color-panel);
@@ -358,111 +357,6 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.page {
-  min-height: calc(100vh - var(--topbar));
-  display: grid;
-  place-items: center;
-  padding: 32px 16px 96px;
-  background-image: radial-gradient(var(--color-backdrop-dot) 1px, transparent 1.2px);
-  background-size: 22px 22px;
-}
-
-.page-card {
-  width: min(520px, 100%);
-  padding: 28px 28px 26px;
-}
-
-.page-card p {
-  margin: 0;
-  line-height: 1.5;
-}
-
-.eyebrow {
-  margin: 0 0 10px;
-  color: var(--color-muted);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.page-card .eyebrow {
-  margin-bottom: 10px;
-}
-
-.page-title {
-  margin: 0 0 12px;
-  font-size: 30px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1.1;
-}
-
-.page-card .page-lead {
-  margin-bottom: 6px;
-  font-size: 17px;
-  font-weight: 600;
-}
-
-/* A forecast horizon: "now" filled in, the future still hollow. */
-.planner-horizon {
-  position: relative;
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  margin: 28px 0 0;
-  padding: 0;
-  list-style: none;
-  color: var(--color-muted);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.planner-horizon::before {
-  content: "";
-  position: absolute;
-  top: 4px;
-  left: 4px;
-  right: 4px;
-  border-top: 2px dashed var(--color-border);
-}
-
-.planner-horizon li {
-  position: relative;
-  padding-top: 18px;
-}
-
-.planner-horizon li:last-child {
-  text-align: right;
-}
-
-.planner-horizon li::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 10px;
-  height: 10px;
-  box-sizing: border-box;
-  border: 2px solid var(--color-border);
-  border-radius: 50%;
-  background: var(--color-panel);
-}
-
-.planner-horizon li:last-child::before {
-  left: auto;
-  right: 0;
-}
-
-.planner-horizon li:first-child {
-  color: var(--color-fg);
-}
-
-.planner-horizon li:first-child::before {
-  border-color: var(--color-fg);
-  background: var(--color-fg);
 }
 
 /* Buttons for panels and dialogs */
@@ -1415,5 +1309,241 @@ button {
   .rider .float-left {
     width: auto;
     max-height: none;
+  }
+}
+
+/* ---- Planner: Operator's layout; track record left, forecast queue right ---- */
+
+.planner .maplibregl-ctrl-top-right {
+  top: 6px;
+  right: 396px;
+}
+
+.planner .float-left {
+  max-height: calc(100% - 64px);
+}
+
+.planner .float-right {
+  bottom: 40px;
+}
+
+/* Shared: loading, empty and error messages in either panel */
+.planner-message {
+  padding: 20px 14px;
+  color: var(--color-muted);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.planner-message p {
+  margin: 0;
+}
+
+.planner-retry {
+  margin-top: 12px;
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--color-fg);
+}
+
+/* Track record */
+.tr-card {
+  padding: 18px 20px 16px;
+}
+
+.tr-card p {
+  margin: 0;
+}
+
+.tr-card .planner-message {
+  padding: 8px 0 0;
+}
+
+.tr-title {
+  margin: 0 0 2px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.tr-source {
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tr-card .tr-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 16px;
+}
+
+.tr-big {
+  font-size: 48px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 0.95;
+  font-variant-numeric: tabular-nums;
+}
+
+.tr-sub {
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.tr-card > p.tr-sub {
+  margin-top: 8px;
+}
+
+/* Seven days of hit rate: one bar per day, the day's initial beneath. */
+.tr-bars {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  height: 52px;
+  margin: 18px 0 26px;
+  padding: 0;
+  list-style: none;
+}
+
+.tr-bar {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+}
+
+.tr-bar-fill {
+  width: 100%;
+  border-radius: 4px 4px 2px 2px;
+  background: var(--color-fg);
+  opacity: 0.88;
+}
+
+.tr-bar-fill--none {
+  background: var(--color-border);
+  opacity: 1;
+}
+
+.tr-bar-day {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  color: var(--color-muted);
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.tr-card .tr-count {
+  margin-top: 10px;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tr-miss {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tr-card .tr-miss .tr-count {
+  margin-top: 4px;
+  font-weight: 400;
+}
+
+/* Likely to run out */
+.fc-head {
+  align-items: baseline;
+}
+
+.fc-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.fc-subtitle {
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fc-subtitle::before {
+  content: "· ";
+}
+
+.fc-eta {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fc-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 12px 14px 30px;
+}
+
+.fc-detail p {
+  margin: 0;
+}
+
+.fc-reason {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.fc-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fc-facts span {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--color-panel);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fc-note {
+  margin: 10px 12px 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.fc-note a {
+  color: var(--color-fg);
+  font-weight: 600;
+  text-underline-offset: 2px;
+}
+
+@media (max-width: 899px) {
+  .planner .maplibregl-ctrl-top-right {
+    top: 0;
+    right: 0;
+  }
+
+  .planner .float-left {
+    max-height: none;
+  }
+
+  .planner .float-right {
+    bottom: auto;
   }
 }

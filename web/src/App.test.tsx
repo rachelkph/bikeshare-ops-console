@@ -10,6 +10,9 @@ vi.mock("./api", async () => {
     ...actual,
     login: vi.fn(),
     checkToken: vi.fn(),
+    // Pending forever: the Planner's loads never settle outside act().
+    getForecast: vi.fn(() => new Promise(() => {})),
+    getTrackRecord: vi.fn(() => new Promise(() => {})),
   };
 });
 
@@ -101,16 +104,12 @@ describe("App", () => {
     expect(screen.getByRole("link", { name: "Operator" })).not.toHaveAttribute("aria-current");
   });
 
-  test("Planner shows coming-soon copy", () => {
+  test("Planner shows the forecast list and the track record", () => {
     setHash("#/planner");
     render(<App />);
-    expect(screen.getByRole("heading", { name: "Planner" })).toBeInTheDocument();
-    expect(screen.getByText("Availability forecasts are coming soon.")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "This view will predict which stations will run empty or full in the next 15–60 minutes.",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Likely to run out" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Track record" })).toBeInTheDocument();
+    expect(screen.queryByText(/coming soon/i)).toBeNull();
     expect(screen.getByRole("link", { name: "Planner" })).toHaveAttribute(
       "aria-current",
       "page",

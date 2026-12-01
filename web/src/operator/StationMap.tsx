@@ -1,4 +1,5 @@
-// MapLibre map of every station, one circle layer colored by state.
+// MapLibre map of every station, one circle layer colored by state, plus
+// (Planner only) a layer of dashed forecast rings drawn above the dots.
 //
 // The map is created once per mount; each state change only calls
 // `setData` on the one GeoJSON source. The basemap follows the light/dark
@@ -20,12 +21,20 @@ import type { Station } from "../api";
 import { useTheme, type Theme } from "../theme";
 import {
   buildFeatures,
+  buildRingFeatures,
   circleColorExpression,
   circleRadiusExpression,
   circleSortKeyExpression,
   fallbackStyle,
   readStateColors,
   readToken,
+  RING_IMAGE_PREFIX,
+  RING_PIXEL_RATIO,
+  ringImage,
+  ringSizeExpression,
+  type Ring,
+  type RingFeatureCollection,
+  type RingKind,
   type StationFeatureCollection,
 } from "./mapData";
 
@@ -41,6 +50,12 @@ const CENTER: [number, number] = [-73.97, 40.73];
 const ZOOM = 11.5;
 const SOURCE = "stations";
 const LAYER = "stations";
+const RING_SOURCE = "forecast-rings";
+const RING_LAYER = "forecast-rings";
+const RING_COLOR_TOKENS: Record<RingKind, string> = {
+  bikes: "--color-empty",
+  docks: "--color-full",
+};
 const FLY_ZOOM = 14;
 // Keeps the station clear of the Operator's floating panels (left column,
 // right queue). Views with other layouts pass their own `flyPadding`.
@@ -67,6 +82,8 @@ interface Props {
   onSelect: (stationId: string) => void;
   /** Camera padding when flying to a selection on wide screens (below 900 px it's even). */
   flyPadding?: FlyPadding;
+  /** Planner: a dashed ring around each station likely to run out (red bikes, amber docks). */
+  rings?: Ring[];
 }
 
 export default function StationMap({
@@ -74,6 +91,7 @@ export default function StationMap({
   selectedStationId,
   onSelect,
   flyPadding = FLY_PADDING,
+  rings,
 }: Props) {
   const theme = useTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -82,9 +100,15 @@ export default function StationMap({
     () => buildFeatures(stations, selectedStationId),
     [stations, selectedStationId],
   );
+  const ringData = useMemo(
+    () => (rings === undefined ? null : buildRingFeatures(stations, rings)),
+    [stations, rings],
+  );
   // Latest values for handlers registered once at map creation.
   const dataRef = useRef<StationFeatureCollection>(data);
   dataRef.current = data;
+  const ringDataRef = useRef<RingFeatureCollection | null>(ringData);
+  ringDataRef.current = ringData;
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
   const stationsRef = useRef(stations);
@@ -133,6 +157,42 @@ export default function StationMap({
           },
         });
       }
+      addRingLayer();
+    };
+
+    // Rings draw from their own source above the dots. Without a `rings`
+    // prop (Operator, Rider) nothing is added. The ring images are redrawn
+    // on every style load so they pick up the current theme's colors.
+    const addRingLayer = () => {
+      const ringData = ringDataRef.current;
+      if (ringData === null) {
+        return;
+      }
+      for (const kind of Object.keys(RING_COLOR_TOKENS) as RingKind[]) {
+        const id = `${RING_IMAGE_PREFIX}${kind}`;
+        if (map.hasImage(id)) {
+          map.removeImage(id);
+        }
+        map.addImage(id, ringImage(readToken(RING_COLOR_TOKENS[kind])), {
+          pixelRatio: RING_PIXEL_RATIO,
+        });
+      }
+      if (map.getSource(RING_SOURCE) === undefined) {
+        map.addSource(RING_SOURCE, { type: "geojson", data: ringData });
+      }
+      if (map.getLayer(RING_LAYER) === undefined) {
+        map.addLayer({
+          id: RING_LAYER,
+          type: "symbol",
+          source: RING_SOURCE,
+          layout: {
+            "icon-image": ["concat", RING_IMAGE_PREFIX, ["get", "kind"]],
+            "icon-size": ringSizeExpression(),
+            "icon-allow-overlap": true,
+            "icon-ignore-placement": true,
+          },
+        });
+      }
     };
 
     // `style.load` fires for the initial style and again after setStyle.
@@ -169,6 +229,14 @@ export default function StationMap({
     const source = mapRef.current?.getSource(SOURCE) as GeoJSONSource | undefined;
     void source?.setData(data);
   }, [data]);
+
+  useEffect(() => {
+    if (ringData === null) {
+      return;
+    }
+    const source = mapRef.current?.getSource(RING_SOURCE) as GeoJSONSource | undefined;
+    void source?.setData(ringData);
+  }, [ringData]);
 
   // Swap the basemap when the theme changes (the mount effect already used
   // the current one). A full swap drops our layer; style.load re-adds it with

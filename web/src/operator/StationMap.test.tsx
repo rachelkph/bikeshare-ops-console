@@ -237,3 +237,72 @@ test("below 900 px the camera uses even padding whatever flyPadding says", () =>
     window.matchMedia = original;
   }
 });
+
+test("rings prop adds the forecast layer; no rings prop adds nothing", () => {
+  const two = [
+    makeStation({ station_id: "A1", lon: -73.97, lat: 40.73 }),
+    makeStation({ station_id: "B2", lon: -73.99, lat: 40.75 }),
+  ];
+  const { unmount } = render(
+    <StationMap stations={two} selectedStationId={null} onSelect={() => {}} />,
+  );
+  const plain = lastMap();
+  plain.emit("style.load");
+  expect(plain.layers.map((l) => l.id)).toEqual(["stations"]);
+  expect(plain.getSource("forecast-rings")).toBeUndefined();
+  expect(plain.images.size).toBe(0);
+  unmount();
+
+  const rings = [
+    { stationId: "B2", kind: "docks" as const },
+    { stationId: "Z9", kind: "bikes" as const }, // not in stations: skipped
+  ];
+  render(<StationMap stations={two} selectedStationId={null} onSelect={() => {}} rings={rings} />);
+  const map = lastMap();
+  map.emit("style.load");
+  // Drawn above the station dots, from its own source.
+  expect(map.layers.map((l) => l.id)).toEqual(["stations", "forecast-rings"]);
+  const data = map.getSource("forecast-rings")!.data as {
+    features: { geometry: { coordinates: number[] }; properties: unknown }[];
+  };
+  expect(data.features).toEqual([
+    expect.objectContaining({
+      geometry: { type: "Point", coordinates: [-73.99, 40.75] },
+      properties: { station_id: "B2", kind: "docks" },
+    }),
+  ]);
+  // A dashed ring image per kind, picked by the feature's kind.
+  expect([...map.images.keys()].sort()).toEqual([
+    "forecast-ring-bikes",
+    "forecast-ring-docks",
+  ]);
+  const layer = map.getLayer("forecast-rings") as unknown as {
+    type: string;
+    layout: Record<string, unknown>;
+  };
+  expect(layer.type).toBe("symbol");
+  expect(layer.layout["icon-image"]).toEqual(["concat", "forecast-ring-", ["get", "kind"]]);
+  expect(layer.layout["icon-allow-overlap"]).toBe(true);
+});
+
+test("ring updates use setData, and a theme change redraws the ring images", () => {
+  const { rerender } = render(
+    <StationMap
+      stations={stations}
+      selectedStationId={null}
+      onSelect={() => {}}
+      rings={[{ stationId: "A1", kind: "bikes" }]}
+    />,
+  );
+  const map = lastMap();
+  map.emit("style.load");
+  rerender(<StationMap stations={stations} selectedStationId={null} onSelect={() => {}} rings={[]} />);
+  expect((map.getSource("forecast-rings")!.data as { features: unknown[] }).features).toHaveLength(0);
+
+  act(() => toggleTheme());
+  expect(map.images.size).toBe(0);
+  map.emit("style.load");
+  expect(map.getLayer("forecast-rings")).toBeDefined();
+  expect(map.images.size).toBe(2);
+});
+
