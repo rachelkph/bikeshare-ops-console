@@ -1,7 +1,8 @@
 """Command-line entry point: ``python -m opsconsole <command>``.
 
 Subcommands: ``migrate``, ``poll [--once]``, ``maintain``,
-``check-staleness``, ``report``, ``api``, ``hash-password``. Settings are
+``check-staleness``, ``report``, ``api``, ``hash-password``,
+``forecast-load PROFILE_CSV META_JSON``. Settings are
 read from the environment on every invocation. Each command opens its own
 database connection (except ``poll`` without ``--once``, which runs forever
 and manages its own connection lifecycle, ``api``, which runs uvicorn and
@@ -18,8 +19,9 @@ When ``check-staleness`` finds the collection fresh it also pings
 
 Exit codes: ``0`` success; ``1`` ``check-staleness`` found the collection
 stale, or ``poll --once`` failed; ``2`` invalid/missing configuration
-(``ConfigError``); ``3`` a database error (failed to connect, or a query
-failed once connected).
+(``ConfigError``), or ``forecast-load``'s meta_json is missing a required
+key (``ProfileLoadError``); ``3`` a database error (failed to connect, or a
+query failed once connected, including a malformed profile CSV).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ import logging
 import os
 import sys
 from datetime import datetime
+from pathlib import Path
 
 import psycopg
 
@@ -37,6 +40,7 @@ from opsconsole import db
 from opsconsole.auth import hash_password
 from opsconsole.config import ConfigError, Settings
 from opsconsole.feed import make_client
+from opsconsole.forecast.store import ProfileLoadError, load_profile
 from opsconsole.maintenance import check_staleness, collection_report, run_maintenance
 from opsconsole.migrate import apply_migrations
 from opsconsole.poller import PollerState, run_forever, run_once, utcnow
@@ -79,6 +83,9 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("report")
     sub.add_parser("api")
     sub.add_parser("hash-password")
+    forecast_load = sub.add_parser("forecast-load")
+    forecast_load.add_argument("profile_csv", type=Path)
+    forecast_load.add_argument("meta_json", type=Path)
     return parser
 
 
@@ -194,6 +201,15 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "report":
             _print_report(collection_report(conn))
+            return 0
+
+        if args.command == "forecast-load":
+            try:
+                result = load_profile(conn, args.profile_csv, args.meta_json)
+            except ProfileLoadError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            print(f"loaded {result.rows} profile rows ({result.unknown_stations} unknown stations skipped)")
             return 0
 
         raise AssertionError(f"unhandled command: {args.command}")

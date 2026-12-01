@@ -1,3 +1,5 @@
+import csv
+import json
 import logging
 import os
 from datetime import UTC, datetime, timedelta
@@ -108,7 +110,12 @@ def test_cli_migrate_prints_applied_filenames(monkeypatch, capsys):
         conn.commit()
         assert main(["migrate"]) == 0
         out = capsys.readouterr().out.strip().splitlines()
-        assert out == ["001_initial.sql", "002_exceptions.sql", "003_delivery_metrics.sql"]
+        assert out == [
+            "001_initial.sql",
+            "002_exceptions.sql",
+            "003_delivery_metrics.sql",
+            "004_forecast.sql",
+        ]
         # idempotent: schema already applied via the CLI call above
         assert apply_migrations(conn) == []
     finally:
@@ -292,3 +299,29 @@ def test_cli_hash_password_needs_no_database_url(monkeypatch, capsys):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": "s3cret-pass")
     assert main(["hash-password"]) == 0
+
+
+def test_forecast_load_cli(db, monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    db.execute("insert into stations (station_id) values ('uuid-a')")
+    db.execute("insert into stations (station_id) values ('uuid-b')")
+    db.commit()
+
+    array_15 = "{" + ",".join(f"{0.9 - 0.05 * i:.2f}" for i in range(15)) + "}"
+    profile_csv = tmp_path / "profile.csv"
+    with open(profile_csv, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            ["station_id", "day_type", "slot", "n", "bikes_drop_ge", "docks_drop_ge",
+             "bikes_net_median", "docks_net_median"]
+        )
+        writer.writerow(["uuid-a", 0, 70, 25, array_15, array_15, -6.0, 3.0])
+        writer.writerow(["uuid-unknown", 0, 70, 25, array_15, array_15, -6.0, 3.0])
+
+    meta_json = tmp_path / "meta.json"
+    meta_json.write_text(
+        json.dumps({"threshold": 0.8, "profile_built_at": "2026-11-01T00:00:00+00:00"})
+    )
+
+    assert main(["forecast-load", str(profile_csv), str(meta_json)]) == 0
+    assert capsys.readouterr().out.strip() == "loaded 1 profile rows (1 unknown stations skipped)"

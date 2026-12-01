@@ -23,6 +23,10 @@ def test_migrate_creates_tables(db):
         "station_conditions",
         "delivery_metrics",
         "render_acks",
+        "forecast_profile",
+        "forecast_meta",
+        "forecast_warnings",
+        "forecast_events",
     } <= tables(db)
 
 
