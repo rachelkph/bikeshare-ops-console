@@ -1,0 +1,352 @@
+"""Offline forecast pipeline (scripts/forecast): DuckDB grid, profile build, backtest.
+
+Skipped when duckdb isn't installed (CI installs only the default groups);
+run with ``uv run --group forecast pytest tests/test_forecast_pipeline.py``.
+"""
+
+import csv
+import importlib
+import json
+import random
+import sys
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+duckdb = pytest.importorskip("duckdb")
+
+from opsconsole.forecast.model import MAX_K, run_out_probability, slot_of
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "forecast"))
+sql = importlib.import_module("sql")
+build_profile = importlib.import_module("build_profile")
+backtest = importlib.import_module("backtest")
+
+NY = ZoneInfo("America/New_York")
+COLUMNS = (
+    "station_id",
+    "current_station_id",
+    "num_bikes_available",
+    "num_docks_available",
+    "is_installed",
+    "is_renting",
+    "is_returning",
+    "fetched_at",
+)
+
+
+def write_parquet(path: Path, rows: list[dict]) -> str:
+    """Write history rows (dicts keyed like the backfill parquet) to ``path``."""
+    con = duckdb.connect()
+    con.execute(
+        "CREATE TABLE h (station_id VARCHAR, current_station_id VARCHAR, "
+        "num_bikes_available INTEGER, num_docks_available INTEGER, is_installed BOOLEAN, "
+        "is_renting BOOLEAN, is_returning BOOLEAN, fetched_at TIMESTAMPTZ)"
+    )
+    defaults = {"is_installed": True, "is_renting": True, "is_returning": True}
+    con.executemany(
+        "INSERT INTO h VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            tuple({**defaults, "station_id": r.get("current_station_id"), **r}[c] for c in COLUMNS)
+            for r in rows
+        ],
+    )
+    con.execute(f"COPY h TO '{path}' (FORMAT parquet)")
+    con.close()
+    return str(path)
+
+
+def obs(sid: str | None, at: datetime, bikes: int, docks: int, **flags) -> dict:
+    return {
+        "current_station_id": sid,
+        "num_bikes_available": bikes,
+        "num_docks_available": docks,
+        "fetched_at": at,
+        **flags,
+    }
+
+
+def local(d: date, hh: int, mm: int, ss: int = 30) -> datetime:
+    return datetime(d.year, d.month, d.day, hh, mm, ss, tzinfo=NY)
+
+
+def pg_array(values) -> str:
+    return "{" + ",".join(repr(float(v)) for v in values) + "}"
+
+
+def parse_array(text: str) -> list[float]:
+    return [float(x) for x in text.strip("{}").split(",")]
+
+
+def test_grid_takes_last_obs_per_5min(tmp_path):
+    def at(s):
+        return datetime.fromisoformat(s).replace(tzinfo=UTC)
+
+    rows = [
+        # out of order on purpose: the bucket keeps the *latest* observation
+        obs("A", at("2026-06-01T16:02:30"), 4, 16),
+        obs("A", at("2026-06-01T16:04:59"), 3, 17, is_renting=False),
+        obs("A", at("2026-06-01T16:00:30"), 5, 15),
+        obs("A", at("2026-06-01T16:05:00"), 9, 11),
+        # no present-day id -> not in the grid (counted as unmapped instead)
+        {**obs(None, at("2026-06-01T16:01:00"), 1, 1), "station_id": "legacy-7"},
+    ]
+    files = write_parquet(tmp_path / "h.parquet", rows)
+    con = duckdb.connect()
+    got = con.execute(
+        "SELECT station_id, epoch(t)::BIGINT, bikes, docks, is_installed, is_renting, "
+        f"is_returning FROM ({sql.grid_sql(files, '2026-06-01', '2026-06-02')}) ORDER BY t"
+    ).fetchall()
+    t0 = int(at("2026-06-01T16:00:00").timestamp())
+    assert got == [
+        ("A", t0, 3, 17, True, False, True),
+        ("A", t0 + 300, 9, 11, True, True, True),
+    ]
+    assert sql.unmapped_station_ids(con, files, "2026-06-01", "2026-06-02") == {"legacy-7"}
+
+
+def _weekday_history(days: list[date], dip: dict[date, int]) -> list[dict]:
+    """10 bikes 7:00-9:30 local every 5 min; from 8:20 on, ``dip[day]`` fewer."""
+    rows = []
+    for d in days:
+        t = local(d, 7, 0)
+        while t <= local(d, 9, 30):
+            bikes = 10 - (dip[d] if t >= local(d, 8, 20) else 0)
+            rows.append(obs("A", t, bikes, 20 - bikes))
+            t += timedelta(minutes=5)
+    return rows
+
+
+def test_drop_ge_from_known_history(tmp_path):
+    # Two working weeks either side of a month boundary (exercises the
+    # month-at-a-time chunking). 10 weekdays x 3 rows in slot 32 (8:00-8:15)
+    # = 30 samples >= MIN_SAMPLES; each weekday's three rows all see that
+    # day's dip at 8:20 inside their 30-minute window.
+    days = [date(2025, 5, d) for d in range(26, 31)] + [date(2025, 6, d) for d in range(2, 7)]
+    drops = [0, 1, 1, 2, 2, 2, 3, 3, 3, 3]
+    files = write_parquet(tmp_path / "h.parquet", _weekday_history(days, dict(zip(days, drops))))
+    out = tmp_path / "forecast" / "profile.csv"
+
+    stats = build_profile.build_profile(files, date(2025, 5, 26), date(2025, 6, 7), out)
+
+    with open(out, newline="") as f:
+        rows = {(r["station_id"], int(r["day_type"]), int(r["slot"])): r for r in csv.DictReader(f)}
+    r = rows[("A", 0, 32)]
+    assert int(r["n"]) == 30
+    bikes = parse_array(r["bikes_drop_ge"])
+    assert len(bikes) == MAX_K
+    assert bikes[:3] == [0.9, 0.7, 0.4]
+    assert bikes[3:] == [0.0] * (MAX_K - 3)
+    # docks only rise here, so they never drop
+    assert parse_array(r["docks_drop_ge"]) == [0.0] * MAX_K
+    # net change at +30 min is -dip for all three rows of a day: median of
+    # 3x0, 6x-1, 9x-2, 12x-3 (30 values) is -2; docks mirror it.
+    assert float(r["bikes_net_median"]) == -2.0
+    assert float(r["docks_net_median"]) == 2.0
+    # weekends have no data, and every written bucket meets MIN_SAMPLES
+    assert all(k[1] == 0 for k in rows)
+    assert all(int(v["n"]) >= 20 for v in rows.values())
+    assert stats["rows"] == len(rows)
+    # temp space is cleaned up; the sidecar meta records the window
+    assert not (out.parent / "tmp").exists()
+    meta = json.loads(build_profile.meta_path(out).read_text())
+    assert meta["train"] == ["2025-05-26", "2025-06-07"]
+    assert meta["profile_built_at"].endswith("Z")
+
+
+def test_sql_and_python_agree(tmp_path):
+    rng = random.Random(7)
+    start = datetime(2026, 3, 6, 20, 0, tzinfo=UTC)  # Fri evening -> Sun DST switch
+    rows = []
+    for sid in ("S1", "S2", "S3"):
+        for i in range(44 * 12):
+            rows.append(
+                obs(
+                    sid,
+                    start + timedelta(minutes=5 * i, seconds=rng.randint(0, 299)),
+                    rng.choice([0, 0, 1, 2, 3, 5, 9, 15, 16, 30]),
+                    rng.choice([0, 1, 2, 4, 8, 15, 22]),
+                    is_installed=rng.choice([True, True, True, False, None]),
+                    is_renting=rng.choice([True, True, True, False, None]),
+                    is_returning=rng.choice([True, True, True, False]),
+                )
+            )
+    files = write_parquet(tmp_path / "h.parquet", rows)
+
+    values = [0.0, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 0.2999, 0.6501]
+    profile = {}
+    for sid in ("S1", "S2", "S3"):
+        for day_type in (0, 1):
+            for slot in range(96):
+                if rng.random() < 0.15:
+                    continue  # no bucket for this slot
+                profile[(sid, day_type, slot)] = (
+                    [rng.choice(values) for _ in range(MAX_K)],
+                    [rng.choice(values) for _ in range(MAX_K)],
+                )
+    csv_path = tmp_path / "profile.csv"
+    with open(csv_path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(build_profile.CSV_COLUMNS)
+        for (sid, day_type, slot), (b, d) in profile.items():
+            w.writerow([sid, day_type, slot, 25, pg_array(b), pg_array(d), -1.0, 1.0])
+
+    con = duckdb.connect()
+    con.execute(f"CREATE TABLE prof AS {sql.profile_sql(str(csv_path))}")
+    preds = sql.predictions_sql(
+        sql.windows_sql(sql.grid_sql(files, "2026-03-06", "2026-03-09")), "prof"
+    )
+    warn_cols = ", ".join(
+        f"{sql.warn_sql('p_bikes', thr)}, {sql.warn_sql('p_docks', thr)}"
+        for thr in backtest.THRESHOLDS
+    )
+    got = con.execute(
+        "SELECT station_id, epoch(t), day_type, slot, bikes, docks, is_installed, is_renting, "
+        f"is_returning, p_bikes, p_docks, {warn_cols} FROM ({preds})"
+    ).fetchall()
+
+    assert len(got) > 1000
+    forecast = 0
+    for (
+        station,
+        epoch,
+        day_type,
+        slot,
+        bikes,
+        docks,
+        inst,
+        renting,
+        returning,
+        pb,
+        pd,
+        *warns,
+    ) in got:
+        t = datetime.fromtimestamp(epoch, UTC)
+        assert (day_type, slot) == slot_of(t)
+        bucket = profile.get((station, day_type, slot))
+        expected = {}
+        for kind, current, open_ in (("bikes", bikes, renting), ("docks", docks, returning)):
+            eligible = inst is not False and bool(open_) and current > 0
+            if eligible and bucket is not None:
+                arr = bucket[0] if kind == "bikes" else bucket[1]
+                expected[kind] = run_out_probability(current, arr)
+            else:
+                expected[kind] = None
+        assert (pb, pd) == (expected["bikes"], expected["docks"])
+        for i, thr in enumerate(backtest.THRESHOLDS):
+            for j, kind in enumerate(("bikes", "docks")):
+                p = expected[kind]
+                assert warns[2 * i + j] == (p is not None and p >= thr)
+        forecast += pb is not None
+    assert forecast > 100
+
+
+def _scenario_day(d: date, gap: datetime | None = None) -> list[dict]:
+    """Station A 9:00-12:00 local, 5 bikes / 10 docks, minus an optional gap."""
+    rows = []
+    t = local(d, 9, 0)
+    while t <= local(d, 12, 0):
+        if gap is None or t != gap:
+            rows.append(obs("A", t, 5, 10))
+        t += timedelta(minutes=5)
+    return rows
+
+
+def _set(rows: list[dict], at: datetime, **fields) -> None:
+    for r in rows:
+        if r["fetched_at"] == at:
+            r.update(fields)
+
+
+def _day_with_hit_and_miss(d: date) -> list[dict]:
+    rows = _scenario_day(d)
+    _set(rows, local(d, 10, 25), num_bikes_available=0)  # warned by 10:00-10:10
+    _set(rows, local(d, 11, 0), num_bikes_available=0)  # nobody warned
+    _set(rows, local(d, 11, 30), num_bikes_available=0, is_renting=False)  # ineligible
+    return rows
+
+
+def test_backtest_counts_miss_and_unscored(tmp_path):
+    # Profile: only weekday slot 40 (10:00-10:15) at station A has a bikes
+    # risk (0.65), so warnings fire at 10:00, 10:05, 10:10 local each weekday
+    # for thresholds <= 0.6 and never at 0.7.
+    csv_path = tmp_path / "forecast" / "profile.csv"
+    csv_path.parent.mkdir()
+    with open(csv_path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(build_profile.CSV_COLUMNS)
+        w.writerow(["A", 0, 40, 30, pg_array([0.65] * MAX_K), pg_array([0.0] * MAX_K), -1, 1])
+    build_profile.meta_path(csv_path).write_text(
+        json.dumps(
+            {"train": ["2025-06-01", "2026-05-01"], "profile_built_at": "2026-12-01T00:00:00Z"}
+        )
+    )
+
+    select_day = date(2026, 5, 6)  # Wed
+    day1, day2 = date(2026, 6, 3), date(2026, 6, 4)  # Wed, Thu
+    rows = _day_with_hit_and_miss(select_day) + _day_with_hit_and_miss(day1)
+    # Day 2: missing poll at 10:35 -> 10:00 is checkable (false alarm), 10:05
+    # and 10:10 are unscored; the 10:50 run-out has a gap before it -> unscored.
+    day2_rows = _scenario_day(day2, gap=local(day2, 10, 35))
+    _set(day2_rows, local(day2, 10, 50), num_bikes_available=0)
+    rows += day2_rows
+    rows.append({**obs(None, local(day1, 9, 0), 3, 3), "station_id": "legacy-1"})
+    files = write_parquet(tmp_path / "h.parquet", rows)
+
+    result = backtest.run_backtest(
+        files,
+        csv_path,
+        select=(date(2026, 5, 1), date(2026, 6, 1)),
+        test=(date(2026, 6, 1), date(2026, 6, 8)),
+    )
+
+    # Selection: 0.3-0.6 tie at hit 1.0 - miss 0.5; 0.7 never warns -> the
+    # tie goes to the higher threshold.
+    assert result["threshold"] == 0.6
+    per = {p["threshold"]: p for p in result["per_threshold"]}
+    assert list(per) == list(backtest.THRESHOLDS)
+    assert per[0.6] == {"threshold": 0.6, "hit_rate": 1.0, "miss_rate": 0.5, "warnings": 3}
+    assert per[0.7] == {"threshold": 0.7, "hit_rate": None, "miss_rate": 1.0, "warnings": 0}
+
+    # Test window at 0.6: 6 warnings = 3 hits (day 1) + 1 false alarm + 2
+    # unscored (day 2); events = 1 warned + 1 missed (day 1) + 1 unscored.
+    assert result["warnings"] == 6
+    assert result["checked"] == 4
+    assert result["hits"] == 3
+    assert result["unscored"] == 2
+    assert result["hit_rate"] == 0.75
+    assert result["events"] == 2
+    assert result["missed"] == 1
+    assert result["events_unscored"] == 1
+    assert result["miss_rate"] == 0.5
+    assert result["unmapped_stations"] == 1
+    assert result["method"] == "change-profile"
+    assert result["train"] == ["2025-06-01", "2026-05-01"]
+    assert result["select"] == ["2026-05-01", "2026-06-01"]
+    assert result["test"] == ["2026-06-01", "2026-06-08"]
+    assert result["profile_built_at"] == "2026-12-01T00:00:00Z"
+    assert not (csv_path.parent / "tmp").exists()
+
+
+def test_backtest_refuses_overlapping_windows(tmp_path):
+    csv_path = tmp_path / "profile.csv"
+    csv_path.write_text(",".join(build_profile.CSV_COLUMNS) + "\n")
+    build_profile.meta_path(csv_path).write_text(
+        json.dumps({"train": ["2025-06-01", "2026-05-01"], "profile_built_at": "x"})
+    )
+    with pytest.raises(ValueError, match="overlap"):
+        backtest.run_backtest(
+            "unused",
+            csv_path,
+            (date(2026, 4, 1), date(2026, 6, 1)),
+            (date(2026, 6, 1), date(2026, 7, 1)),
+        )
+    with pytest.raises(ValueError, match="overlap"):
+        backtest.run_backtest(
+            "unused",
+            csv_path,
+            (date(2026, 5, 1), date(2026, 6, 2)),
+            (date(2026, 6, 1), date(2026, 7, 1)),
+        )

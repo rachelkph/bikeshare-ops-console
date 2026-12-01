@@ -15,6 +15,9 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.6",
 ]
+forecast = [
+    "duckdb>=1.1",
+]
 
 [build-system]
 requires = ["hatchling"]
