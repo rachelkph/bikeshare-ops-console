@@ -908,3 +908,42 @@ valid certificate and HSTS, 404 outside `/api/*`, the CORS header for the
 Pages origin, gzip, 401 on an unauthenticated ack, admin login, and a live
 `poll` message over `wss://…/api/ws`. Note that `set-admin-password` must be
 run from a real terminal (`ssh -t …`): it reads the password from a TTY.
+
+## 15. Forecast profile (Planner tab)
+
+The Planner's forecast reads a per-station "change profile" built on the Mac
+from the history files (see [forecast-backtest.md](forecast-backtest.md),
+"Rebuilding"). The server never reads the raw history; it only loads the two
+small output files.
+
+1. Deploy the code (Step 13). This includes `migrate`, which creates the
+   forecast tables (`migrations/004_forecast.sql`; new tables only, safe to
+   run while the poller is up), and restart the API too:
+   `sudo systemctl restart opsconsole-api.service`.
+2. Copy the two files from the Mac:
+
+   ```bash
+   scp -i ~/.ssh/opsconsole_vm data/forecast/profile.csv data/forecast/backtest.json ubuntu@<server>:/tmp/
+   ```
+
+3. Load them as the `opsconsole` user (absolute paths, since the command runs
+   from `/opt/opsconsole`; the files must be readable by `opsconsole`):
+
+   ```bash
+   sudo chmod 644 /tmp/profile.csv /tmp/backtest.json
+   sudo /usr/local/sbin/opsconsole-admin forecast-load /tmp/profile.csv /tmp/backtest.json
+   sudo -u postgres psql -d opsconsole -c 'VACUUM ANALYZE forecast_profile'
+   rm /tmp/profile.csv /tmp/backtest.json
+   ```
+
+   Expect `loaded N profile rows (M unknown stations skipped)`. The load is one
+   transaction: polls keep using the previous profile until it commits. The
+   `VACUUM` reclaims the old profile's space after a reload.
+4. Check: the next poll's log line (`journalctl -u opsconsole-poller -n 3`)
+   shows `forecast_warnings=` with a number. `/api/forecast` returns
+   `"status": "unavailable"` until that first poll after a load, then `"ok"`.
+   `/api/forecast/track-record` shows the backtest numbers until 7 days of
+   live warnings have been checked.
+
+Backups skip the profile's rows (`--exclude-table-data=forecast_profile` in
+`deploy/backup.sh`); after a restore, re-run step 3 to reload it.
