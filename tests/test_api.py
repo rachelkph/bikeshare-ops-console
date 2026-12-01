@@ -498,7 +498,8 @@ def test_forecast_items_from_latest_run(db, client):
     b = _forecast_station(db, "b", name="B", lat=2.0, lon=2.0)
     c = _forecast_station(db, "c", name="C", lat=3.0, lon=3.0)
     d = _forecast_station(db, "d", name="D", lat=4.0, lon=4.0)
-    for s, bikes, docks in ((a, 1, 9), (b, 1, 9), (c, 1, 9), (d, 1, 9)):
+    e = _forecast_station(db, "e", name="Aardvark", lat=5.0, lon=5.0)
+    for s, bikes, docks in ((a, 1, 9), (b, 1, 9), (c, 1, 9), (d, 1, 9), (e, 1, 9)):
         _forecast_latest(db, s, bikes=bikes, docks=docks)
 
     # An older run: excluded even though it scores higher than anything kept.
@@ -506,13 +507,14 @@ def test_forecast_items_from_latest_run(db, client):
     _forecast_warning(db, a, T - m(10), kind="bikes", probability=0.99, eta_minutes=1)
 
     db_module.record_poll(db, db_module.PollRecord(polled_at=T, ok=True))
-    # Docks, lowest-priority bucket: sorts after every bikes item.
-    _forecast_warning(db, a, T, kind="docks", probability=0.6, eta_minutes=15, current=9)
-    # Two bikes items sharing eta_minutes=10: higher probability sorts first.
-    _forecast_warning(db, b, T, kind="bikes", probability=0.9, eta_minutes=10)
+    # Docks: sorts after every bikes item, whatever its chance.
+    _forecast_warning(db, a, T, kind="docks", probability=0.95, eta_minutes=5, current=9)
+    # Bikes by chance, highest first; the soonest eta (d) doesn't move it up.
+    _forecast_warning(db, b, T, kind="bikes", probability=0.9, eta_minutes=30)
     _forecast_warning(db, c, T, kind="bikes", probability=0.6666667, eta_minutes=10)
-    # Soonest eta_minutes among bikes: sorts first overall.
     _forecast_warning(db, d, T, kind="bikes", probability=0.5, eta_minutes=5)
+    # Same chance as b: the station name breaks the tie ("Aardvark" < "B").
+    _forecast_warning(db, e, T, kind="bikes", probability=0.9, eta_minutes=30)
     db.commit()
 
     r = client.get("/api/forecast")
@@ -521,10 +523,8 @@ def test_forecast_items_from_latest_run(db, client):
     assert body["status"] == "ok"
     assert body["made_at"] == T.isoformat()
     assert body["threshold"] == 0.5
-    # d (eta 5) first; then the eta-10 pair with the higher probability (b)
-    # before the lower one (c); docks (a) last regardless of probability.
-    assert [i["station_id"] for i in body["items"]] == ["d", "b", "c", "a"]
-    assert [i["kind"] for i in body["items"]] == ["bikes", "bikes", "bikes", "docks"]
+    assert [i["station_id"] for i in body["items"]] == ["e", "b", "c", "d", "a"]
+    assert [i["kind"] for i in body["items"]] == ["bikes"] * 4 + ["docks"]
 
     c_item = body["items"][2]
     assert c_item["station_id"] == "c"
@@ -538,7 +538,7 @@ def test_forecast_items_from_latest_run(db, client):
         "1 bike left. On weekends around 7:00 am, this station loses 1 or more bikes "
         "within 30 min 67% of the time."
     )
-    assert body["items"][3]["reason"].startswith("9 open docks left. On weekends around 7:00 am")
+    assert body["items"][4]["reason"].startswith("9 open docks left. On weekends around 7:00 am")
     assert c_item["bikes"] == 1
     assert c_item["docks"] == 9
     # probability rounds to 4 places (it's stored as real/float4).

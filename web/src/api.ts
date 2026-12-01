@@ -81,6 +81,7 @@ export interface ForecastItem {
   kind: ForecastKind;
   /** 0–1 chance it runs out within the next 30 minutes. */
   probability: number;
+  /** Rough minutes to run out at the usual rate, 5–30; 30 means "not sooner than the horizon". */
   eta_minutes: number;
   reason: string;
   /** Current counts; null if the station has no latest snapshot. */
@@ -88,7 +89,7 @@ export interface ForecastItem {
   docks: number | null;
 }
 
-/** `/api/forecast`. Items come ordered: bikes first, then soonest eta, then riskiest. */
+/** `/api/forecast`. Items come ordered: bikes first, then riskiest, then station name. */
 export interface ForecastResponse {
   status: "ok" | "no_profile";
   made_at: string | null;

@@ -58,7 +58,7 @@ const FORECAST: ForecastResponse = {
       lon: -73.97,
       kind: "docks",
       probability: 0.66,
-      eta_minutes: 9,
+      eta_minutes: 30,
       reason: "Usually fills ~4 docks around now.",
       bikes: 18,
       docks: 2,
@@ -106,7 +106,7 @@ test("shows no-profile message", async () => {
   expect(await screen.findByText("Forecast data hasn't been loaded yet.")).toBeInTheDocument();
 });
 
-test("renders list copy and ETA", async () => {
+test("rows lead with the chance; a rough time only when it's under 30 min", async () => {
   render(<PlannerView />);
   const panel = screen.getByRole("complementary", { name: /likely to run out/i });
   expect(within(panel).getByRole("heading", { name: "Likely to run out" })).toBeInTheDocument();
@@ -114,10 +114,12 @@ test("renders list copy and ETA", async () => {
   expect(await within(panel).findByText("Out of bikes")).toBeInTheDocument();
   expect(within(panel).getByText("Out of docks")).toBeInTheDocument();
   const row = within(panel).getByRole("button", { name: /W 52 St & 6 Ave/ });
-  expect(row).toHaveTextContent("~12 min");
-  expect(within(panel).getByRole("button", { name: /E 47 St & Park Ave/ })).toHaveTextContent(
-    "~9 min",
-  );
+  expect(within(row).getByText("81% chance")).toBeInTheDocument();
+  expect(within(row).getByText("~12 min")).toBeInTheDocument();
+  // eta_minutes 30 means "no sooner than the horizon": no time is shown.
+  const docksRow = within(panel).getByRole("button", { name: /E 47 St & Park Ave/ });
+  expect(within(docksRow).getByText("66% chance")).toBeInTheDocument();
+  expect(docksRow).not.toHaveTextContent("min");
   expect(
     within(panel).getByText(/Stations that are already empty or full are on the/),
   ).toHaveTextContent("Stations that are already empty or full are on the Operator tab.");

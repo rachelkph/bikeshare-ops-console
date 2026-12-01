@@ -255,7 +255,7 @@ web/src/operator/StationMap.tsx       # + optional `rings` prop
 **Interfaces (produces):**
 - **`GET /api/forecast`** returns `{"status": "ok"|"no_profile", "made_at": iso|null, "threshold": number|null, "items": [...]}`:
   - each item: `{"station_id", "name", "lat", "lon", "kind", "probability", "eta_minutes", "reason", "bikes", "docks"}`, built from the warnings of the latest `made_at`;
-  - ordered by kind (`bikes` first), then `eta_minutes`, then `probability` descending.
+  - ordered by kind (`bikes` first), then `probability` descending, then station name.
 - **`GET /api/forecast/track-record`** returns `track_record(conn, now)`.
 - Both are read-only, covered by the existing rate limiter and CORS, and need no auth.
 
@@ -281,7 +281,7 @@ web/src/operator/StationMap.tsx       # + optional `rings` prop
   - Operator and Rider pass no rings and are unchanged.
 - `PlannerView` uses the Operator layout classes (`.stage`, `.float-left`, `.float-right`):
   - **left:** `TrackRecord` card. It shows the big hit-rate %, the line "of warnings came true", the miss rate line "Missed: N% ran out with no warning", the checked/unscored counts, a 7-bar daily chart when `daily` is non-empty, and the source label.
-  - **right:** `ForecastList`, with the exact copy from Global Constraints. Rows show the dot, the name and "~N min". Selecting a row flies the map to the station (`flyPadding` like Operator) and shows the reason, the current count and the probability as "N% chance".
+  - **right:** `ForecastList`, with the exact copy from Global Constraints. Rows show the dot, the name and "N% chance", plus a small "~N min" only when `eta_minutes` < 30. Selecting a row flies the map to the station (`flyPadding` like Operator) and shows the reason, the current count and the probability as "N% chance".
   - **status note:** the already-empty note sits under the list.
   - **refetch:** both endpoints are fetched again on each poll tick from `useLive`.
   - **`no_profile`:** shows "Forecast data hasn't been loaded yet."

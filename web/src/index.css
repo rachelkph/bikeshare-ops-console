@@ -1479,11 +1479,24 @@ button {
   content: "· ";
 }
 
-.fc-eta {
+.fc-figure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.fc-chance {
   font-size: 13px;
   font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+}
+
+.fc-eta {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .fc-detail {

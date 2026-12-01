@@ -107,8 +107,8 @@ ORDER BY polled_at ASC
 
 _FORECAST_THRESHOLD_SQL = "SELECT value FROM forecast_meta WHERE key = 'threshold'"
 
-# Bikes before docks (the boolean compares false < true), then soonest
-# eta_minutes, then the riskier (higher-probability) warning first.
+# Bikes before docks (the boolean compares false < true), then the riskier
+# (higher-probability) warning first, then station name.
 _FORECAST_ITEMS_SQL = """
 SELECT s.station_id, s.name, s.lat, s.lon, w.kind, w.probability, w.eta_minutes, w.current,
        l.bikes, l.docks
@@ -116,7 +116,7 @@ FROM forecast_warnings w
 JOIN stations s ON s.id = w.station
 LEFT JOIN station_latest l ON l.station = w.station
 WHERE w.made_at = %(made_at)s
-ORDER BY (w.kind = 'docks'), w.eta_minutes ASC, w.probability DESC
+ORDER BY (w.kind = 'docks'), w.probability DESC, s.name
 """
 
 

@@ -1,7 +1,9 @@
 // The Planner's right panel: stations likely to run out in the next 30
-// minutes, grouped "Out of bikes" then "Out of docks" in the API's order.
-// A selected row opens in place with the reason, the current count and the
-// chance it runs out.
+// minutes, grouped "Out of bikes" then "Out of docks" in the API's order
+// (riskiest first). Each row leads with the chance it runs out, plus a rough
+// time when the station usually loses bikes (or docks) fast enough to run
+// out sooner than 30 min. A selected row opens in place with the reason and
+// the current count.
 
 import type { ForecastItem, ForecastKind, ForecastResponse } from "../api";
 import { formatPercent, groupForecast } from "./plannerModel";
@@ -20,6 +22,11 @@ const DOT_CLASS: Record<ForecastKind, string> = {
 /** Identifies one warning: a station could in principle appear once per kind. */
 export function forecastKey(item: Pick<ForecastItem, "station_id" | "kind">): string {
   return `${item.station_id}:${item.kind}`;
+}
+
+/** "~N min", or null when the estimate is just the 30-minute horizon. */
+function roughTime(item: ForecastItem): string | null {
+  return item.eta_minutes < 30 ? `~${item.eta_minutes} min` : null;
 }
 
 function currentCount(item: ForecastItem): string | null {
@@ -41,6 +48,7 @@ function ForecastRow({
   onSelect: (item: ForecastItem) => void;
 }) {
   const count = currentCount(item);
+  const time = roughTime(item);
   const detailId = `forecast-detail-${forecastKey(item)}`;
   return (
     <li className={open ? "alert-item alert-item--open" : "alert-item"}>
@@ -53,15 +61,19 @@ function ForecastRow({
       >
         <span className={DOT_CLASS[item.kind]} aria-hidden="true" />
         <span className="alert-name">{item.name}</span>
-        <span className="fc-eta">~{item.eta_minutes} min</span>
+        <span className="fc-figure">
+          <span className="fc-chance">{formatPercent(item.probability)} chance</span>
+          {time !== null ? <span className="fc-eta">{time}</span> : null}
+        </span>
       </button>
       {open ? (
         <div id={detailId} className="fc-detail">
           <p className="fc-reason">{item.reason}</p>
-          <p className="fc-facts">
-            {count !== null ? <span>{count}</span> : null}
-            <span>{formatPercent(item.probability)} chance</span>
-          </p>
+          {count !== null ? (
+            <p className="fc-facts">
+              <span>{count}</span>
+            </p>
+          ) : null}
         </div>
       ) : null}
     </li>
